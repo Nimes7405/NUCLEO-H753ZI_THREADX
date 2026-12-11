@@ -1,0 +1,13 @@
+# Build output: the Makefiles regenerate all of this
+build/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.su
+
+# Editor / OS noise
+.vscode/
+.DS_Store
