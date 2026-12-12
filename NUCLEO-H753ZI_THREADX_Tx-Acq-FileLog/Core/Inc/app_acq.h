@@ -56,5 +56,8 @@ void app_acq_irq_handler(void);
 /* Known-signal helpers: DAC1_OUT1 drives PA4, ADC1_INP18 reads the same pad. */
 int  app_acq_dac_set(uint32_t code);
 int  app_acq_loopback_read(uint32_t *raw);
+/* Polled 16-bit read of one ADC channel on ADC2, averaged over 8 samples.
+   Lets any header pin be measured against a known external voltage. */
+int  app_acq_level_read(uint32_t channel, uint32_t *avg);
 
 #endif

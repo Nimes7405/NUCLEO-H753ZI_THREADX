@@ -547,6 +547,15 @@ soak FAIL windows=4294967200 ... 4294007.2 win/s
 | `usbregs` | USBX/PCD 状态、粘性中断标志、GINTSTS/GOTGCTL/DSTS/DCTL、最后一次 SETUP 包、EP0 stall、FIFO 与时钟 |
 | `usbtest` | 软件开关 D+ 上拉并打印 PAD 电平（区分"收发器没上拉"和"线没接/主机没反应"） |
 | `usbrecon` | 拉低上拉 200 ms，让主机重新枚举 |
+| `level` | 用 ADC2 轮询读 A0/A1/A2/A3/PA4 的 16 位码值（8 次平均），打印码值与 mV |
+
+`level` 是 2026-12-11 为"ADC 到底好不好"这个问题加的：它走 ADC2，不碰 ADC1 的 DMA
+扫表，所以采集运行时也能读；配合 `dac <code>` 就构成"给一个已知电压、在另一个通道上
+量回来"的测试。用它把 PA4 用一根线接到 A1 后，五点误差 ≤0.1 %（两端是摆幅限制），
+详细数据在 `NUCLEO-H753ZI_ADC-Probe/README.md` 的"决定性复验"一节。
+
+注意 `level` 不能一次 `Start` 后连读多次：ADC2 是单次模式，转换完自己就停了，
+第二次 `PollForConversion` 必然超时（第一版就是这么错的，返回 rc=-3）。
 
 # 阶段 7：USBX MSC——把 SD 卡导出成只读 U 盘
 

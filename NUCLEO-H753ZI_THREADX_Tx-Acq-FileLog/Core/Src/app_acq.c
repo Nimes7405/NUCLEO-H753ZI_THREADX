@@ -577,6 +577,46 @@ int app_acq_dac_set(uint32_t code)
           == HAL_OK) ? 0 : -2;
 }
 
+/**
+  * @brief Polled single-channel read on ADC2, averaged over several samples.
+  *
+  *   Deliberately uses ADC2 and not ADC1: ADC1 is wired to the DMA ring, so
+  *   reconfiguring its rank list here would corrupt a running capture. ADC1
+  *   and ADC2 share the analog inputs, so every header pin is reachable.
+  *   This is the path the H563ZI fault investigation used, and it is the only
+  *   one that measures a channel without involving the DAC on the same pad.
+  */
+int app_acq_level_read(uint32_t channel, uint32_t *avg)
+{
+  ADC_ChannelConfTypeDef cfg = {0};
+  uint32_t sum = 0U;
+
+  cfg.Channel      = channel;
+  cfg.Rank         = ADC_REGULAR_RANK_1;
+  cfg.SamplingTime = ADC_SAMPLETIME_810CYCLES_5;
+  cfg.SingleDiff   = ADC_SINGLE_ENDED;
+  cfg.OffsetNumber = ADC_OFFSET_NONE;
+
+  if (HAL_ADC_ConfigChannel(&hadc2, &cfg) != HAL_OK) { return -1; }
+
+  /* ADC2 runs in single mode, so it stops itself after every conversion; each
+     sample needs its own start. Polling a second time without restarting just
+     times out, which is exactly how the first version of this failed. */
+  for (uint32_t i = 0U; i < 8U; i++)
+  {
+    if (HAL_ADC_Start(&hadc2) != HAL_OK)               { return -2; }
+    if (HAL_ADC_PollForConversion(&hadc2, 10U) != HAL_OK)
+    {
+      (void)HAL_ADC_Stop(&hadc2);
+      return -3;
+    }
+    sum += HAL_ADC_GetValue(&hadc2);
+    (void)HAL_ADC_Stop(&hadc2);
+  }
+  *avg = sum / 8U;
+  return 0;
+}
+
 int app_acq_loopback_read(uint32_t *raw)
 {
   ADC_ChannelConfTypeDef cfg = {0};

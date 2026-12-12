@@ -275,6 +275,7 @@ static void console_dispatch(char *line)
                    "acq                 statistics\r\n"
                    "dac <0..4095>       drive PA4 (DAC1_OUT1)\r\n"
                    "adc                 read PA4 back on ADC2/INP18\r\n"
+                   "level               polled code on A0/A1/A2/A3 and PA4\r\n"
                    "sd                  init/probe the SPI microSD card\r\n"
                    "sdread <lba>        read one 512-byte block\r\n"
                    "sdwrite <lba>       write a pattern and verify it\r\n"
@@ -455,6 +456,40 @@ static void console_dispatch(char *line)
   else if (str_eq(cmd, "qinfo"))
   {
     app_acq_queue_report();
+  }
+  else if (str_eq(cmd, "level"))
+  {
+    /* The three-point check: wire PA4 (DAC1_OUT1) to A1 (PC0) and the DAC code
+       must appear 16x larger on PC0. Comparing codes avoids any VDDA error,
+       because the DAC and the ADC use the same reference. */
+    static const uint32_t chans[5] = {ADC_CHANNEL_15, ADC_CHANNEL_10,
+                                      ADC_CHANNEL_13, ADC_CHANNEL_5,
+                                      ADC_CHANNEL_18};
+    static const char *const names[5] = {"A0 PA3/INP15", "A1 PC0/INP10",
+                                         "A2 PC3/INP13", "A3 PB1/INP5 ",
+                                         "PA4 INP18    "};
+
+    for (uint32_t i = 0U; i < 5U; i++)
+    {
+      uint32_t avg = 0U;
+      int rc = app_acq_level_read(chans[i], &avg);
+
+      if (rc == 0)
+      {
+        /* Integer millivolts: newlib-nano has no %f without -u _printf_float,
+           and a silent empty field is worse than no field at all. */
+        uint32_t mv = (avg * 3300U) / 65535U;
+
+        app_log_printf("  %s code=%5lu  %lu.%03lu V\r\n", names[i],
+                       (unsigned long)avg,
+                       (unsigned long)(mv / 1000U),
+                       (unsigned long)(mv % 1000U));
+      }
+      else
+      {
+        app_log_printf("  %s rc=%d\r\n", names[i], rc);
+      }
+    }
   }
   else if (str_eq(cmd, "dac"))
   {
