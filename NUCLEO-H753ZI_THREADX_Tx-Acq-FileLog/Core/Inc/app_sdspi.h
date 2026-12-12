@@ -47,6 +47,9 @@ int app_sdspi_read_block(uint32_t lba, uint8_t *buf);
    sector. Falls back to the single-block path for count == 1. */
 int app_sdspi_read_blocks(uint32_t lba, uint8_t *buf, uint32_t count);
 int app_sdspi_write_block(uint32_t lba, const uint8_t *buf);
+/* Consecutive blocks in one CMD25 transaction, closed with a stop-tran token.
+   Falls back to the single-block path for count == 1. */
+int app_sdspi_write_blocks(uint32_t lba, const uint8_t *buf, uint32_t count);
 
 /* Reads 8 blocks both ways, diffs them, then times 1/4/8 blocks per CMD18. */
 void app_sdspi_bench(void);

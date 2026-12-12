@@ -80,6 +80,7 @@ static void sd_unlock(void)
 static int sd_read_block(uint32_t lba, uint8_t *buf);
 static int sd_read_one(uint32_t lba, uint8_t *buf);
 static int sd_read_multi(uint32_t lba, uint8_t *buf, uint32_t count);
+static int sd_write_multi(uint32_t lba, const uint8_t *buf, uint32_t count);
 static int sd_write_block(uint32_t lba, const uint8_t *buf);
 
 static uint32_t sd_block_addressed;
@@ -802,6 +803,16 @@ int app_sdspi_read_block(uint32_t lba, uint8_t *buf)
   return rc;
 }
 
+int app_sdspi_write_blocks(uint32_t lba, const uint8_t *buf, uint32_t count)
+{
+  int rc;
+
+  sd_lock();
+  rc = sd_write_multi(lba, buf, count);
+  sd_unlock();
+  return rc;
+}
+
 int app_sdspi_read_blocks(uint32_t lba, uint8_t *buf, uint32_t count)
 {
   int rc;
@@ -1170,4 +1181,93 @@ void app_sdspi_soak(uint32_t megabytes)
                    (unsigned long)errors,
                    (app_sdspi_ready() != 0U) ? "alive" : "DEAD");
   }
+}
+
+/*
+ * The card holds DO low while it programs a block. Releasing CS inside that
+ * window leaves it stuck until the supply is cycled - which is exactly the
+ * lock-up that cost a power cycle in stage 7 - so every write path waits it out.
+ */
+static int sd_wait_not_busy(uint32_t timeout_ms)
+{
+  uint32_t start = HAL_GetTick();
+
+  while (sd_xfer(0xFFU) == 0x00U)
+  {
+    if ((HAL_GetTick() - start) >= timeout_ms)
+    {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+/* CMD25: one command, `count` start tokens, one stop-tran token. Used only when
+   the host hands us a run of blocks; FileX writes single sectors and stays on
+   the CMD24 path. */
+static int sd_write_multi(uint32_t lba, const uint8_t *buf, uint32_t count)
+{
+  uint8_t r1;
+  uint8_t data_response;
+  static uint8_t sink[APP_SD_BLOCK_SIZE];
+
+  if ((sd_ready == 0U) || (buf == NULL) || (count == 0U))
+  {
+    return -1;
+  }
+  if (count == 1U)
+  {
+    return sd_write_block(lba, buf);
+  }
+
+  r1 = sd_command(25U, sd_arg(lba), 0x01U, NULL);
+  if (r1 != 0U)
+  {
+    sd_cs(1);
+    (void)sd_xfer(0xFFU);
+    sd_err_op = 6U; sd_err_code = r1; sd_err_lba = lba;
+    return -2;
+  }
+
+  for (uint32_t i = 0U; i < count; i++)
+  {
+    /* Ready before each block: the card accepts a token only when it is done
+       programming the previous one. */
+    if (sd_wait_not_busy(SD_DATA_TIMEOUT_MS) != 0)
+    {
+      sd_cs(1);
+      (void)sd_xfer(0xFFU);
+      sd_err_op = 7U; sd_err_code = 0xFFU; sd_err_lba = lba + i;
+      return -4;
+    }
+
+    (void)sd_xfer(0xFFU);      /* gap */
+    (void)sd_xfer(0xFCU);      /* start token for multi-block write */
+
+    (void)HAL_SPI_TransmitReceive(&hspi1_sd, (uint8_t *)&buf[i * APP_SD_BLOCK_SIZE],
+                                  sink, APP_SD_BLOCK_SIZE, SD_BLOCK_TIMEOUT_MS);
+    (void)sd_xfer(0xFFU);      /* CRC ignored in SPI mode */
+    (void)sd_xfer(0xFFU);
+
+    data_response = sd_xfer(0xFFU);
+    if ((data_response & 0x1FU) != 0x05U)
+    {
+      /* Still inside the sequence: stop it properly before dropping CS. */
+      (void)sd_xfer(0xFFU);
+      (void)sd_xfer(0xFDU);
+      (void)sd_wait_not_busy(SD_DATA_TIMEOUT_MS);
+      sd_cs(1);
+      (void)sd_xfer(0xFFU);
+      sd_err_op = 8U; sd_err_code = data_response; sd_err_lba = lba + i;
+      return -3;
+    }
+  }
+
+  (void)sd_wait_not_busy(SD_DATA_TIMEOUT_MS);
+  (void)sd_xfer(0xFFU);        /* gap */
+  (void)sd_xfer(0xFDU);        /* stop transmission token */
+  (void)sd_wait_not_busy(SD_DATA_TIMEOUT_MS);
+  sd_cs(1);
+  (void)sd_xfer(0xFFU);
+  return 0;
 }

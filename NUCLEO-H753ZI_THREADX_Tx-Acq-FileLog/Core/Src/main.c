@@ -23,6 +23,7 @@
 #include "app_log.h"
 #include "app_sdspi.h"
 #include "app_usb.h"
+#include "app_media.h"
 #include "app_msc.h"
 #include "app_fxsd.h"
 #include "app_rtc.h"
@@ -37,7 +38,10 @@
 #define CON_STACK_SIZE      4096U
 #define SAMPLER_STACK_SIZE  2048U
 #define WRITER_STACK_SIZE   4096U
-#define MONITOR_STACK_SIZE  1024U
+/* The monitor runs app_media_service(), which can mount FileX when the host
+   unplugs. That is filesystem work on this stack: at 1024 bytes the high-water
+   mark reached 944, i.e. 80 bytes of headroom, so give it room. */
+#define MONITOR_STACK_SIZE  3072U
 
 static TX_THREAD con_thread, sampler_thread, writer_thread, monitor_thread;
 static TX_THREAD usb_rx_thread, usb_tx_thread;
@@ -92,6 +96,7 @@ void tx_application_define(void *first_unused_memory)
   app_fxsd_system_init();
   app_acq_thread_init();
   app_sdspi_lock_init();
+  app_media_system_init();
   app_usb_system_init();
 
   app_stacks_bind(APP_STK_SAMPLER, sampler_stack, SAMPLER_STACK_SIZE);
@@ -253,6 +258,25 @@ static int str_eq(const char *a, const char *b)
   return strcmp(a, b) == 0;
 }
 
+/* Commands that touch the volume or the card directly. While the host owns the
+   card, FileX is unmounted and even a block-level read would race the host's own
+   FAT updates, so these all have to stand aside. */
+static int touches_card(const char *cmd)
+{
+  static const char *const blocked[] = {
+      "ls", "cat", "fs", "medium", "sd", "sdread", "sdwrite", "sdcs",
+      "sdburst", "sdprobe", "sdbench", "sdsoak"};
+
+  for (uint32_t i = 0U; i < (sizeof(blocked) / sizeof(blocked[0])); i++)
+  {
+    if (str_eq(cmd, blocked[i]) != 0)
+    {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void console_dispatch(char *line)
 {
   char *cmd = strtok(line, " \t");
@@ -262,6 +286,12 @@ static void console_dispatch(char *line)
 
   if (cmd == NULL)
   {
+    return;
+  }
+
+  if ((app_media_owner_is_host() != 0) && (touches_card(cmd) != 0))
+  {
+    app_log_printf("'%s' unavailable: the card is handed to the host (media fw)\r\n", cmd);
     return;
   }
 
@@ -290,6 +320,7 @@ static void console_dispatch(char *line)
                    "usbregs             USBX/PCD state and OTG_FS registers\r\n"
                    "usbtest             toggle the D+ pull-up, log the pad level\r\n"
                    "usbrecon            drop the pull-up 200 ms (host re-enumerates)\r\n"
+                   "media [host|fw]     card ownership: hand it to the host or take it back\r\n"
                    "msc                 mass-storage LUN counters\r\n"
                    "sdbench             CMD17 vs CMD18 read throughput\r\n"
                    "sdsoak [MB]         sustained read, catches the card lock-up\r\n"
@@ -611,6 +642,30 @@ static void console_dispatch(char *line)
   {
     app_sdspi_soak((arg != NULL) ? (uint32_t)strtoul(arg, NULL, 10) : 4U);
   }
+  else if (str_eq(cmd, "media"))
+  {
+    if (arg == NULL)
+    {
+      app_media_report();
+    }
+    else if (str_eq(arg, "host"))
+    {
+      int rc = app_media_handover();
+
+      app_log_printf("media host rc=%d (0=host owns the card)\r\n", rc);
+    }
+    else if (str_eq(arg, "fw"))
+    {
+      char *flag = strtok(NULL, " \t");
+      int rc = app_media_reclaim((flag != NULL) && str_eq(flag, "force"));
+
+      app_log_printf("media fw rc=%d (0=firmware owns the card)\r\n", rc);
+    }
+    else
+    {
+      app_log_printf("usage: media | media host | media fw [force]\r\n");
+    }
+  }
   else if (str_eq(cmd, "msc"))
   {
     app_msc_report();
@@ -742,6 +797,7 @@ static void monitor_entry(ULONG input)
     }
 
     (void)app_watchdog_poll();
+    app_media_service();
 
     ticks++;
     if (ticks >= (1000U / APP_MONITOR_PERIOD_MS))

@@ -15,6 +15,7 @@
 
 #include "app_msc.h"
 #include "app_log.h"
+#include "app_media.h"
 #include "app_sdspi.h"
 
 #include <string.h>
@@ -35,6 +36,43 @@ static volatile uint32_t msc_status_calls;
 static volatile uint32_t msc_read_calls;
 static volatile uint32_t msc_read_blocks;
 static volatile uint32_t msc_read_errors;
+static volatile uint32_t msc_write_calls;
+static volatile uint32_t msc_write_blocks;
+static volatile uint32_t msc_write_refused;
+static volatile uint32_t msc_write_errors;
+
+/* The storage class instance registered in app_usb.c; index 1 is the MSC
+   (CDC-ACM is 0). Kept here so the USBX types stay out of app_media. */
+static UX_SLAVE_CLASS_STORAGE *msc_class(void)
+{
+  if ((_ux_system_slave == UX_NULL) || (_ux_system_slave->ux_system_slave_class_array == UX_NULL))
+  {
+    return UX_NULL;
+  }
+  return (UX_SLAVE_CLASS_STORAGE *)
+      _ux_system_slave->ux_system_slave_class_array[1].ux_slave_class_instance;
+}
+
+void app_msc_set_writable(int on)
+{
+  UX_SLAVE_CLASS_STORAGE *cls = msc_class();
+
+  if ((cls == UX_NULL) || (cls->ux_slave_class_storage_number_lun == 0U))
+  {
+    return;
+  }
+  /* Read back by MODE SENSE, which is what a host caches at enumeration. */
+  cls->ux_slave_class_storage_lun[0].ux_slave_class_storage_media_read_only_flag =
+      (on != 0) ? 0U : 1U;
+}
+
+void app_msc_report_write_path(void)
+{
+  app_log_printf("MSC writes=%lu blocks=%lu refused=%lu (writable only while the host owns it)\r\n",
+                 (unsigned long)msc_write_calls,
+                 (unsigned long)msc_write_blocks,
+                 (unsigned long)msc_write_refused);
+}
 
 static UINT msc_media_read(VOID *storage, ULONG lun, UCHAR *data_pointer,
                            ULONG number_blocks, ULONG lba, ULONG *media_status)
@@ -71,13 +109,32 @@ static UINT msc_media_write(VOID *storage, ULONG lun, UCHAR *data_pointer,
 {
   (void)storage;
   (void)lun;
-  (void)data_pointer;
-  (void)number_blocks;
-  (void)lba;
 
-  /* 0x27 = DATA PROTECT WRITE, i.e. "write protected". */
-  *media_status = 0x27U;
-  return UX_ERROR;
+  *media_status = 0U;
+
+  /* FileX still owns the volume: refuse cleanly instead of corrupting it. */
+  if (app_media_owner_is_host() == 0)
+  {
+    msc_write_refused++;
+    *media_status = 0x27U;     /* DATA PROTECT WRITE */
+    return UX_ERROR;
+  }
+
+  if ((data_pointer == NULL) || (number_blocks == 0U))
+  {
+    *media_status = 0x24U;     /* INVALID FIELD IN CDB */
+    return UX_ERROR;
+  }
+
+  msc_write_calls++;
+  if (app_sdspi_write_blocks(lba, data_pointer, number_blocks) != 0)
+  {
+    msc_write_errors++;
+    *media_status = 0x03U;     /* MEDIUM ERROR: the card reported a failure */
+    return UX_ERROR;
+  }
+  msc_write_blocks += number_blocks;
+  return UX_SUCCESS;
 }
 
 static UINT msc_media_flush(VOID *storage, ULONG lun, ULONG number_blocks,
@@ -112,6 +169,7 @@ static void msc_refresh_capacity(VOID *storage)
 static void msc_instance_activate(VOID *instance)
 {
   msc_act_count++;
+  app_media_notify_host_enumerated();
   msc_refresh_capacity(instance);
   app_log_printf("MSC activate (card blocks=%lu)\r\n",
                  (unsigned long)app_sdspi_blocks());
@@ -120,7 +178,9 @@ static void msc_instance_activate(VOID *instance)
 static void msc_instance_deactivate(VOID *instance)
 {
   (void)instance;
-  app_log_printf("MSC deactivate\r\n");
+  /* Also fires on a bus reset during enumeration; app_media only acts once the
+     host is really gone, so an unplug alone hands the card back. */
+  app_media_notify_host_detached();
 }
 
 static UINT msc_media_status(VOID *storage, ULONG lun, ULONG media_id,
@@ -188,10 +248,12 @@ void app_msc_report(void)
   UX_SLAVE_CLASS_STORAGE *cls = (UX_SLAVE_CLASS_STORAGE *)
       _ux_system_slave->ux_system_slave_class_array[1].ux_slave_class_instance;
 
-  app_log_printf("MSC lun0 last_lba=%lu card=%lu ro=1 act=%lu status=%lu reads=%lu blocks=%lu err=%lu\r\n",
+  app_log_printf("MSC lun0 last_lba=%lu card=%lu ro=%lu act=%lu status=%lu reads=%lu blocks=%lu err=%lu\r\n",
                  (cls != UX_NULL) ?
                  (unsigned long)cls->ux_slave_class_storage_lun[0].ux_slave_class_storage_media_last_lba : 0UL,
                  (unsigned long)app_sdspi_blocks(),
+                 (unsigned long)((cls != UX_NULL && cls->ux_slave_class_storage_number_lun > 0U) ?
+                     cls->ux_slave_class_storage_lun[0].ux_slave_class_storage_media_read_only_flag : 1UL),
                  (unsigned long)msc_act_count,
                  (unsigned long)msc_status_calls,
                  (unsigned long)msc_read_calls,

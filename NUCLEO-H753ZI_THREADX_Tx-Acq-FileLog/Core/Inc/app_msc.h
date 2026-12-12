@@ -12,4 +12,9 @@
 void app_msc_params_init(UX_SLAVE_CLASS_STORAGE_PARAMETER *param);
 void app_msc_report(void);
 
+/* Flip the LUN's read-only flag. A host reads it from MODE SENSE at
+   enumeration, which is why app_media re-enumerates after a transition. */
+void app_msc_set_writable(int on);
+void app_msc_report_write_path(void);
+
 #endif

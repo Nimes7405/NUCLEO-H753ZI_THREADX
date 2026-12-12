@@ -773,7 +773,143 @@ SD 层本身能跑 671 kB/s，主机只看到 479 kB/s——剩下的 30 % 是 U
 | `sdbench` | CMD17 vs CMD18 逐字节比对 + 1/4/8 块的吞吐（DWT 计时） |
 | `sdsoak [MB]` | 连续读 N MB（默认 4），报告吞吐、错误与卡是否还活着；就是它抓到了阶段 7 的卡死 |
 
+# 阶段 9：介质所有权切换——让主机也能写卡
+
+阶段 7/8 的 U 盘是只读的。这一阶段把卡的所有权显式化，让主机在需要时能**写**，
+同时保证任何时刻只有一个 FAT 写者。
+
+## 为什么必须做状态机
+
+FileX 和主机都会缓存 FAT 和目录扇区。让他们同时写同一个卷，丢掉的目录项不会立刻报错，
+而是过几分钟在主机侧表现成"文件不见了""目录大小不对"。所以：
+
+- **读**可以重叠：`app_sdspi` 在块级串行化，读不会移动 FAT 扇区（阶段 7 已验证，
+  边采集边读卡 `drops=0 media_err=0`）；
+- **写**必须互斥：主机的 bulk-only 写和 FileX 的写永远不能同时发生。
+
+## 两个状态
+
+```
+        media host                                    media fw [force]
+  ┌──────────────────┐                            ┌──────────────────┐
+  │   APP_MEDIA_FW   │ ─────────────────────────► │  APP_MEDIA_HOST  │
+  │ FileX 挂载、写 CSV│                            │ FileX 卸载、LUN 可写│
+  │ LUN 只读          │ ◄───────────────────────── │ 板上不碰卡        │
+  └──────────────────┘        拔线（自动收回）        └──────────────────┘
+```
+
+`media host` 依次做四件事，任何一步失败都**保持原状**：
+
+1. 若采集在跑 → `app_acq_stop()`，并在日志里说明；
+2. `app_acq_set_target(0)` 把 writer 切到 RAM 盘（否则误启动的采集会往已卸载的卷里写）；
+3. `app_fxsd_unmount()`（`fx_media_close`，刷盘 + 关卷）；
+4. 把 LUN 的 `read_only_flag` 置 0，**并重新枚举**（见坑 2）。
+
+`media fw` 反过来：LUN 先变只读 → `app_fxsd_mount()` → 采集目标切回 SD。
+**主机还连着时会拒绝**（返回 -2），因为主机可能还有脏缓存；`media fw force` 才硬来。
+
+## 自动收回：拔线即归还
+
+主机的 MSC deactivate 回调只置一个 `pending_reclaim` 标志，真正的挂载由 monitor 线程做
+（挂载会阻塞，不能在 USB 线程里干）。收回的条件是三个同时成立：
+
+```
+pending_reclaim && owner == HOST && host_enumerated && !usb_connected && 过了抑制窗口
+```
+
+`host_enumerated` 和抑制窗口都是为了把自己触发的重枚举和"用户拔线"区分开，见坑 1。
+
+## 实测（真板子）
+
+```
+media host  →  media: stopping capture for the handover
+                media: card handed to the host (FileX unmounted, LUN writable)
+                media: re-enumerating so the host re-reads the write-protect bit
+                media host rc=0
+$ cat /sys/block/sdg/ro
+0                                             ← 主机侧可写
+$ echo "hello from host" > /media/aijun/1234-5678/host_test.txt
+WRITE OK
+media fw force → media: card back with FileX, LUN read-only
+SD f=host_test.txt size=48                    ← FileX 读到了主机写的文件
+hello from host Sat 12 Dec 2026 11:03:10 AM EST
+media: auto-reclaim t=17706                   ← 模拟拔线，自动收回
+```
+
+往返完整：**主机写 → 板子读**，说明两边的 FAT 视图是一致的。收回后再跑 `soak`：
+`soak PASS windows=99 ... drops=0 media_err=0`，日志继续写 `LOG0001.CSV`。
+
+主机还连着时 `media fw`（不带 force）：
+
+```
+media: host is still attached; eject it first, or 'media fw force'
+media fw rc=-2
+```
+
+主机持有卡期间，板上动卡的命令一律拒绝：
+
+```
+> ls
+'ls' unavailable: the card is handed to the host (media fw)
+```
+
+## 改了什么
+
+| 位置 | 改动 |
+| --- | --- |
+| `app_media.c/h`（新） | 所有权状态机、抑制窗口、自动收回、报告 |
+| `app_sdspi.c` | 新增 `sd_write_multi()`（CMD25 + 每块前等 busy + 停止令牌）；块级互斥保护 |
+| `app_msc.c` | 写通路按所有权放行（否则回 `DATA PROTECT WRITE`）；`app_msc_set_writable()` 翻 LUN 只读位；activate/deactivate 通知所有权模块 |
+| `main.c` | `media` / `media host` / `media fw [force]`；主机持有卡时拦截 12 个动卡命令；monitor 里跑 `app_media_service()` |
+
+## 踩到的坑
+
+**1. 自己的重枚举被当成"拔线"，状态立刻翻回来**
+
+`media host` 完成后要重新枚举（为了刷新主机的写保护缓存），而拉低 D+ 上拉 200 ms
+在 deactivate 回调看来和拔线一模一样，于是自动收回立刻执行——`media` 报告
+`transitions=2`，卡又回到 firmware 手里。
+
+修法两层：
+
+- `suppress_detach_until`（8 s）：我们自己发起的重枚举期间忽略 detach；
+- `host_enumerated`：必须**先看到主机完成枚举**（MSC activate），之后的 detach 才算真拔线。
+  光有抑制窗口不够——主机枚举要好几秒，期间会多次总线复位，8 s 也可能被穿透。
+
+**2. 主机把写保护位缓存在枚举时读的那次 MODE SENSE 里**
+
+只翻 LUN 的 `read_only_flag` 不够，主机已经记成只读了，`/sys/block/sdg/ro` 还是 1。
+所以两个方向的切换都要重新枚举一次，主机才会重新读 MODE SENSE。
+
+**3. 挂载搬到了 monitor 线程的栈上**
+
+自动收回在 monitor（优先级 20）里跑 `fx_media_open`，栈高水位从 720 涨到 **944/1024**，
+只剩 80 字节。栈金丝雀没报警，是因为还没溢出——这种"差一点"最容易在加个局部变量后
+才炸。`MONITOR_STACK_SIZE` 已从 1024 提到 3072，实测 944/3072。
+
+**4. CMD25 每块之前必须等卡不再 busy**
+
+多块写每个令牌都要等 DO 回到高电平，否则卡会把令牌当噪声。和阶段 7 的教训一致：
+**卡在编程窗口里被抬 CS 会锁死，只能断电**。所以错误路径也先送停止令牌（0xFD）、
+等 busy 清、再抬 CS。
+
+## 使用注意
+
+- **先在主机上 eject/sync 再拔线**。和真 U 盘一样：主机还有脏缓存时拔掉，卷会不一致。
+  自动收回只负责把卡拿回来，不能替主机刷缓存。
+- 主机持有卡期间如果板子复位（看门狗等），FileX 会去挂载一个可能正在被写的卷。
+  这属于"带电拔卡"的固有风险，不是状态机能解决的。
+- 卡换过之后，`media fw` 会重新读容量（`msc_refresh_capacity` 在 status/activate 里刷新）。
+
+## 命令一览（阶段 9 新增）
+
+| 命令 | 说明 |
+| --- | --- |
+| `media` | 当前所有权、FileX 是否挂载、切换次数、写通路计数 |
+| `media host` | 停采集 → 关 FileX → 卡交给主机（可写），并重新枚举 |
+| `media fw [force]` | 收回归固件；主机还连着时默认拒绝 |
+
 ## 下一步
 
-- 给主机一个写通道（需要先做介质所有权切换：采集停止 → 交卡给主机 → 拔线后重新挂载 FileX）；
-- 或者把 SDMMC1 接上（4 位总线 + 硬件 CRC），那是另一个数量级，但要重新布线。
+- 把 SDMMC1 接上（4 位总线 + 硬件 CRC），那是另一个数量级，但要重新布线；
+- 或者先做外部 ADC（ADS1115），把 H563ZI 那台板子的用途接续起来。
