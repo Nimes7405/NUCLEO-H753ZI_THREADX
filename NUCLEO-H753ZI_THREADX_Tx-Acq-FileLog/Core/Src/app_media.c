@@ -234,6 +234,12 @@ void app_media_notify_host_detached(void)
                    (unsigned long)HAL_GetTick());
     return;
   }
+  if (owner != APP_MEDIA_HOST)
+  {
+    /* Nothing to reclaim: the firmware already owns the card. Recording this
+       anyway left `media` reporting pending=1 forever. */
+    return;
+  }
   app_log_printf("media: detach t=%lu -> pending reclaim\r\n",
                  (unsigned long)HAL_GetTick());
   pending_reclaim = 1U;
