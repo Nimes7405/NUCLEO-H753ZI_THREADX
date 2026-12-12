@@ -1,4 +1,5 @@
 #include "app_sdspi.h"
+#include "app_watchdog.h"
 #include "tx_api.h"
 #include "app_log.h"
 
@@ -31,7 +32,7 @@
 #define SD_CLK_INIT_SOURCE RCC_SPI123CLKSOURCE_PLL     /* PLL1Q = 200 MHz */
 #define SD_CLK_DATA_SOURCE RCC_SPI123CLKSOURCE_PLL     /* PLL1Q = 200 MHz */
 #define SD_SPI_PRESC_INIT  SPI_BAUDRATEPRESCALER_256   /* 200 MHz / 256 = 781 kHz */
-#define SD_SPI_PRESC_DATA  SPI_BAUDRATEPRESCALER_128   /* 200 MHz / 128 = 1.56 MHz */
+#define SD_SPI_PRESC_DATA  SPI_BAUDRATEPRESCALER_32    /* 200 MHz /  32 = 6.25 MHz */
 
 #define SD_CMD_TIMEOUT_MS  100U
 #define SD_SPI_XFER_MS     2U
@@ -77,6 +78,8 @@ static void sd_unlock(void)
 }
 
 static int sd_read_block(uint32_t lba, uint8_t *buf);
+static int sd_read_one(uint32_t lba, uint8_t *buf);
+static int sd_read_multi(uint32_t lba, uint8_t *buf, uint32_t count);
 static int sd_write_block(uint32_t lba, const uint8_t *buf);
 
 static uint32_t sd_block_addressed;
@@ -93,6 +96,9 @@ static volatile uint32_t sd_err_op;      /* which step failed last */
 static volatile uint32_t sd_err_code;    /* R1 or token seen */
 static volatile uint32_t sd_err_lba;
 static uint32_t csd_token_seen;
+/* MOSI source while reading. Filling this once per block on the stack cost 512
+   stores per block, which is measurable next to a 2.6 ms data phase. */
+static uint8_t sd_fill_ff[APP_SD_BLOCK_SIZE];
 /* Step that failed during the last init attempt. A bare rc=-1 says nothing
    about which command the card refused, and that is the whole question when a
    card answers but never leaves idle. */
@@ -469,6 +475,11 @@ int app_sdspi_init(void)
 
   sd_ready = 0U;
 
+  for (uint32_t i = 0U; i < APP_SD_BLOCK_SIZE; i++)
+  {
+    sd_fill_ff[i] = 0xFFU;
+  }
+
   /* CS idles high and the bus needs a few clocks before the card listens. */
   HAL_GPIO_WritePin(SD_CS_PORT, SD_CS_PIN, GPIO_PIN_SET);
   HAL_Delay(20U);
@@ -791,6 +802,16 @@ int app_sdspi_read_block(uint32_t lba, uint8_t *buf)
   return rc;
 }
 
+int app_sdspi_read_blocks(uint32_t lba, uint8_t *buf, uint32_t count)
+{
+  int rc;
+
+  sd_lock();
+  rc = sd_read_multi(lba, buf, count);
+  sd_unlock();
+  return rc;
+}
+
 int app_sdspi_write_block(uint32_t lba, const uint8_t *buf)
 {
   int rc;
@@ -801,15 +822,13 @@ int app_sdspi_write_block(uint32_t lba, const uint8_t *buf)
   return rc;
 }
 
-static int sd_read_block(uint32_t lba, uint8_t *buf)
+/* Reads `count` consecutive blocks with one CMD18. Returning only after the
+   whole run is what makes multi-block worth it: the command, its response and
+   the CMD12 that ends it are paid once instead of once per sector. */
+static int sd_read_one(uint32_t lba, uint8_t *buf)
 {
   uint8_t r1;
   uint8_t token;
-
-  if ((sd_ready == 0U) || (buf == NULL))
-  {
-    return -1;
-  }
 
   r1 = sd_command(17U, sd_arg(lba), 0x01U, NULL);
   if (((r1 & SD_R1_IDLE) != 0U) && (app_sdspi_init() == 0))
@@ -822,7 +841,6 @@ static int sd_read_block(uint32_t lba, uint8_t *buf)
     sd_cs(1);
     (void)sd_xfer(0xFFU);
     sd_err_op = 1U; sd_err_code = r1; sd_err_lba = lba;
-    app_log_printf("SD CMD17 r1=%02x\r\n", r1);
     return -2;
   }
 
@@ -832,27 +850,80 @@ static int sd_read_block(uint32_t lba, uint8_t *buf)
     sd_cs(1);
     (void)sd_xfer(0xFFU);
     sd_err_op = 2U; sd_err_code = token; sd_err_lba = lba;
-    app_log_printf("SD token=%02x\r\n", token);
     return -3;
   }
 
-  /* One transfer for the whole block: the card times out if a preempted
-     writer leaves long gaps between bytes. */
-  {
-    static uint8_t fill[APP_SD_BLOCK_SIZE];
-
-    for (uint32_t i = 0U; i < APP_SD_BLOCK_SIZE; i++)
-    {
-      fill[i] = 0xFFU;
-    }
-    (void)HAL_SPI_TransmitReceive(&hspi1_sd, fill, buf, APP_SD_BLOCK_SIZE,
-                                  SD_BLOCK_TIMEOUT_MS);
-  }
-  (void)sd_xfer(0xFFU);   /* CRC, not checked in SPI mode */
+  (void)HAL_SPI_TransmitReceive(&hspi1_sd, sd_fill_ff, buf,
+                                APP_SD_BLOCK_SIZE, SD_BLOCK_TIMEOUT_MS);
+  (void)sd_xfer(0xFFU);
   (void)sd_xfer(0xFFU);
   sd_cs(1);
   (void)sd_xfer(0xFFU);
   return 0;
+}
+
+/* CMD18: one command, `count` data tokens, one CMD12. Only worth it from two
+   blocks up - a one-block run would pay the CMD12 for nothing, and FileX reads
+   single sectors, so count == 1 stays on the CMD17 path. */
+static int sd_read_multi(uint32_t lba, uint8_t *buf, uint32_t count)
+{
+  uint8_t r1;
+  uint8_t token;
+
+  if ((sd_ready == 0U) || (buf == NULL) || (count == 0U))
+  {
+    return -1;
+  }
+  if (count == 1U)
+  {
+    return sd_read_one(lba, buf);
+  }
+
+  r1 = sd_command(18U, sd_arg(lba), 0x01U, NULL);
+  if (((r1 & SD_R1_IDLE) != 0U) && (app_sdspi_init() == 0))
+  {
+    r1 = sd_command(18U, sd_arg(lba), 0x01U, NULL);
+  }
+  if (r1 != 0U)
+  {
+    sd_cs(1);
+    (void)sd_xfer(0xFFU);
+    sd_err_op = 4U; sd_err_code = r1; sd_err_lba = lba;
+    return -2;
+  }
+
+  for (uint32_t i = 0U; i < count; i++)
+  {
+    token = sd_wait_data_token(SD_DATA_TIMEOUT_MS);
+    if (token != 0xFEU)
+    {
+      /* The card is mid-stream, so it has to be told to stop before CS goes
+         up, otherwise it keeps driving DO and the next command sees garbage. */
+      sd_err_op = 5U; sd_err_code = token; sd_err_lba = lba + i;
+      (void)sd_command(12U, 0U, 0x01U, NULL);
+      sd_cs(1);
+      (void)sd_xfer(0xFFU);
+      return -3;
+    }
+
+    (void)HAL_SPI_TransmitReceive(&hspi1_sd, sd_fill_ff,
+                                  &buf[i * APP_SD_BLOCK_SIZE],
+                                  APP_SD_BLOCK_SIZE, SD_BLOCK_TIMEOUT_MS);
+    (void)sd_xfer(0xFFU);   /* CRC, not checked in SPI mode */
+    (void)sd_xfer(0xFFU);
+  }
+
+  /* Some cards answer CMD12 with a stuff byte first; sd_read_response() reports
+     that as R1 = 0, which is the success case anyway. */
+  (void)sd_command(12U, 0U, 0x01U, NULL);
+  sd_cs(1);
+  (void)sd_xfer(0xFFU);
+  return 0;
+}
+
+static int sd_read_block(uint32_t lba, uint8_t *buf)
+{
+  return sd_read_one(lba, buf);
 }
 
 static int sd_write_block(uint32_t lba, const uint8_t *buf)
@@ -949,4 +1020,154 @@ void app_sdspi_clock_burst(uint32_t count)
     (void)sd_xfer(0xFFU);
   }
   HAL_GPIO_WritePin(SD_CS_PORT, SD_CS_PIN, GPIO_PIN_SET);
+}
+
+/*
+ * Compares the CMD17 and CMD18 paths byte for byte, then times both. Correctness
+ * first: a fast read that returns the wrong sectors is worse than a slow one, and
+ * diffing the two paths over the same range is the only cheap way to know.
+ */
+void app_sdspi_bench(void)
+{
+  static uint8_t single_buf[8U * APP_SD_BLOCK_SIZE];
+  static uint8_t multi_buf[8U * APP_SD_BLOCK_SIZE];
+  static const uint32_t counts[3] = {1U, 4U, 8U};
+
+  if (app_sdspi_ready() == 0U)
+  {
+    app_log_printf("SD bench: no card\r\n");
+    return;
+  }
+
+  int rc = 0;
+  for (uint32_t i = 0U; (i < 8U) && (rc == 0); i++)
+  {
+    rc = app_sdspi_read_blocks(i, &single_buf[i * APP_SD_BLOCK_SIZE], 1U);
+  }
+  if (rc == 0)
+  {
+    rc = app_sdspi_read_blocks(0U, multi_buf, 8U);
+  }
+  if (rc != 0)
+  {
+    app_log_printf("SD bench: read rc=%d op=%lu code=%02lx lba=%lu\r\n", rc,
+                   (unsigned long)sd_err_op, (unsigned long)sd_err_code,
+                   (unsigned long)sd_err_lba);
+    return;
+  }
+  app_log_printf("SD bench: 8 blocks via CMD17 vs CMD18 identical=%s\r\n",
+                 (memcmp(single_buf, multi_buf, sizeof(single_buf)) == 0U) ?
+                 "YES" : "NO");
+
+  for (uint32_t k = 0U; k < 3U; k++)
+  {
+    uint32_t count = counts[k];
+    /* Aim at ~32 KiB per run so the per-run overhead does not dominate. */
+    uint32_t runs = (32U * 1024U) / (count * APP_SD_BLOCK_SIZE);
+    uint32_t cycles;
+    uint32_t t0 = DWT->CYCCNT;
+
+    for (uint32_t r = 0U; r < runs; r++)
+    {
+      /* A benchmark in the console thread must keep the thread's heartbeat
+         alive, otherwise the watchdog resets the board mid-run and the whole
+         measurement disappears (the same trap as the acquisition soak). */
+      app_hb_mark(APP_HB_CONSOLE);
+      if (app_sdspi_read_blocks((r * count) & 0x3FFU, &single_buf[0],
+                                count) != 0)
+      {
+        app_log_printf("SD bench: count=%lu failed op=%lu code=%02lx\r\n",
+                       (unsigned long)count, (unsigned long)sd_err_op,
+                       (unsigned long)sd_err_code);
+        return;
+      }
+    }
+    cycles = DWT->CYCCNT - t0;
+
+    {
+      /* SystemCoreClock = 400 MHz, so cycles / 400 is microseconds. */
+      uint32_t us = cycles / (SystemCoreClock / 1000000U);
+      uint32_t bytes = runs * count * APP_SD_BLOCK_SIZE;
+
+      app_log_printf("SD bench: %lu blk/CMD18, %6lu B in %7lu us -> %4lu kB/s\r\n",
+                     (unsigned long)count, (unsigned long)bytes,
+                     (unsigned long)us,
+                     (unsigned long)(((uint64_t)bytes * 1000U) / (us + 1U)));
+    }
+  }
+}
+
+/*
+ * Sustained read across a moving window, because the one failure this card has
+ * shown was a lock-up after a long burst: the card stayed in its data phase and
+ * ignored CMD0 until it was power cycled. A short benchmark cannot see that.
+ * Reports any error with the failing command and LBA, and whether the card is
+ * still answering afterwards.
+ */
+void app_sdspi_soak(uint32_t megabytes)
+{
+  static uint8_t buf[8U * APP_SD_BLOCK_SIZE];
+  uint32_t blocks = (megabytes * 1024U * 1024U) / APP_SD_BLOCK_SIZE;
+  uint32_t done = 0U;
+  uint32_t iter = 0U;
+  uint32_t errors = 0U;
+  /* Milliseconds, not cycle count: CYCCNT wraps every 10.7 s at 400 MHz, so a
+     multi-megabyte run reported a number that was not even wrong consistently. */
+  uint32_t t0 = HAL_GetTick();
+
+  if ((app_sdspi_ready() == 0U) || (app_sdspi_blocks() == 0U))
+  {
+    app_log_printf("SD soak: no card\r\n");
+    return;
+  }
+  if (blocks > (app_sdspi_blocks() - 8U))
+  {
+    blocks = app_sdspi_blocks() - 8U;
+  }
+
+  while (done < blocks)
+  {
+    uint32_t count = blocks - done;
+    uint32_t lba = done & 0x3FFFU;   /* move the window, stay inside the card */
+
+    if (count > 8U)
+    {
+      count = 8U;
+    }
+    if ((lba + count) > app_sdspi_blocks())
+    {
+      lba = 0U;
+    }
+    /* Marking the heartbeat is not enough: this loop never blocks, and the
+       monitor thread that actually feeds the IWDG sits at priority 20, so it
+       never runs and the board resets after 4 s.
+       Yield every 256 KiB rather than every 16 KiB: one tick is 10 ms, so the
+       tighter interval quietly cost 20 s of a 61 s run, and 0.3 s is still far
+       inside the 1.5 s stall window. */
+    if ((iter++ & 0x3FU) == 0U)
+    {
+      app_hb_mark(APP_HB_CONSOLE);
+      tx_thread_sleep(1);
+    }
+    if (app_sdspi_read_blocks(lba, buf, count) != 0)
+    {
+      errors++;
+      app_log_printf("SD soak: rc at lba=%lu op=%lu code=%02lx\r\n",
+                     (unsigned long)lba, (unsigned long)sd_err_op,
+                     (unsigned long)sd_err_code);
+      break;
+    }
+    done += count;
+  }
+
+  {
+    uint32_t ms = HAL_GetTick() - t0;
+    uint32_t bytes = done * APP_SD_BLOCK_SIZE;
+
+    app_log_printf("SD soak: %lu KB in %lu ms -> %lu kB/s errors=%lu card=%s\r\n",
+                   (unsigned long)(bytes / 1024U), (unsigned long)ms,
+                   (unsigned long)(bytes / (ms + 1U)),   /* bytes/ms = kB/s */
+                   (unsigned long)errors,
+                   (app_sdspi_ready() != 0U) ? "alive" : "DEAD");
+  }
 }

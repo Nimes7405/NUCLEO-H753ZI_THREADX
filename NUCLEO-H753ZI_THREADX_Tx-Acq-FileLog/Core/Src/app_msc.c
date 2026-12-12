@@ -52,14 +52,13 @@ static UINT msc_media_read(VOID *storage, ULONG lun, UCHAR *data_pointer,
   }
 
   msc_read_calls++;
-  for (ULONG i = 0U; i < number_blocks; i++)
+  /* One CMD18 for the whole request. The class only asks for several blocks
+     when UX_SLAVE_REQUEST_DATA_MAX_LENGTH covers them, which is why that is
+     raised in ux_user.h. */
+  if (app_sdspi_read_blocks(lba, data_pointer, number_blocks) != 0)
   {
-    if (app_sdspi_read_block(lba + i,
-                             data_pointer + (i * (ULONG)APP_SD_BLOCK_SIZE)) != 0)
-    {
-      msc_read_errors++;
-      return UX_ERROR;
-    }
+    msc_read_errors++;
+    return UX_ERROR;
   }
   msc_read_blocks += number_blocks;
   return UX_SUCCESS;

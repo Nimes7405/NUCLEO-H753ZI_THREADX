@@ -291,6 +291,8 @@ static void console_dispatch(char *line)
                    "usbtest             toggle the D+ pull-up, log the pad level\r\n"
                    "usbrecon            drop the pull-up 200 ms (host re-enumerates)\r\n"
                    "msc                 mass-storage LUN counters\r\n"
+                   "sdbench             CMD17 vs CMD18 read throughput\r\n"
+                   "sdsoak [MB]         sustained read, catches the card lock-up\r\n"
                    "medium [0|1]        log to RAM disk (0) or SD card (1)\r\n");
   }
   else if (str_eq(cmd, "fs"))
@@ -600,6 +602,14 @@ static void console_dispatch(char *line)
   else if (str_eq(cmd, "usbrecon"))
   {
     app_usb_reconnect();
+  }
+  else if (str_eq(cmd, "sdbench"))
+  {
+    app_sdspi_bench();
+  }
+  else if (str_eq(cmd, "sdsoak"))
+  {
+    app_sdspi_soak((arg != NULL) ? (uint32_t)strtoul(arg, NULL, 10) : 4U);
   }
   else if (str_eq(cmd, "msc"))
   {

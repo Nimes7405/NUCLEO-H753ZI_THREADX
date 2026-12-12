@@ -39,7 +39,7 @@ typedef enum
    never apply back-pressure to the acquisition path. */
 #define APP_USB_RX_SIZE         1024U
 #define APP_USB_TX_SIZE         4096U
-#define APP_USB_POOL_SIZE       24576U
+#define APP_USB_POOL_SIZE       40960U  /* 5 endpoints x 4 KB + control */
 #define APP_USB_STRING_MAX      192U
 /* Bounded transfers, in ThreadX ticks: the read must stay well under
    APP_HB_STALL_MS or an idle link would look like a stalled thread. */
