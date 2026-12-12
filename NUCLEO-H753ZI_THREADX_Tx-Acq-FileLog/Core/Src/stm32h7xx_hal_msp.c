@@ -53,6 +53,9 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef *hadc)
   GPIO_InitTypeDef gpio = {0};
 
   __HAL_RCC_ADC12_CLK_ENABLE();
+  /* ADC3 carries the internal channels (VREFINT, temperature, VBAT/4); they are
+     wired inside the package, so this only needs the clock. */
+  __HAL_RCC_ADC3_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
   __HAL_RCC_GPIOC_CLK_ENABLE();
@@ -70,11 +73,15 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef *hadc)
     gpio.Pin = GPIO_PIN_1;
     HAL_GPIO_Init(GPIOB, &gpio);
   }
-  else
+  else if (hadc->Instance == ADC2)
   {
     /* ADC2 only ever samples PA4 for the DAC loopback check. */
     gpio.Pin = GPIO_PIN_4;
     HAL_GPIO_Init(GPIOA, &gpio);
+  }
+  else
+  {
+    /* ADC3 reads internal channels only: nothing to route. */
   }
 }
 

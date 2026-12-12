@@ -47,6 +47,7 @@ DMA_HandleTypeDef hdma_adc1;
 
 static ADC_HandleTypeDef hadc1;
 static ADC_HandleTypeDef hadc2;      /* loopback monitor, independent of ADC1 */
+static ADC_HandleTypeDef hadc3;      /* internal channels: VREFINT, TS, VBAT/4 */
 static TIM_HandleTypeDef htim3;
 static DAC_HandleTypeDef hdac1;
 
@@ -118,6 +119,7 @@ static uint32_t frame_pos;
 static void acq_dma_config(void);
 static void acq_adc1_config(void);
 static void acq_adc2_config(void);
+static void acq_adc3_config(void);
 static void acq_tim3_config(void);
 static void acq_dac_config(void);
 static void acq_win_reset(void);
@@ -257,14 +259,23 @@ static int acq_open_next_file(void)
   {
     acq_log_open = 1;
     char stamp[24];
+    app_acq_house_t house;
+
     app_rtc_format(stamp, sizeof(stamp));
+    /* Record the electrical conditions the file was captured under. They come
+       from ADC3's internal channels, so a bare board always has them. */
+    (void)app_acq_house_read(&house);
     len = snprintf(header, sizeof(header),
-                   "#ACQ2 start=%s epoch=%lu ts=epoch_s,ms rate=%lu ch=%lu frame=%lu\r\n",
+                   "#ACQ2 start=%s epoch=%lu ts=epoch_s,ms rate=%lu ch=%lu frame=%lu "
+                   "vdda_mv=%lu temp_c=%d vbat_mv=%lu\r\n",
                    stamp,
                    (unsigned long)app_rtc_epoch(),
                    (unsigned long)acq_rate_hz,
                    (unsigned long)APP_ACQ_CH_MAX,
-                   (unsigned long)APP_ACQ_WINDOW_FRAMES);
+                   (unsigned long)APP_ACQ_WINDOW_FRAMES,
+                   (unsigned long)house.vdda_mv,
+                   house.temp_c,
+                   (unsigned long)house.vbat_mv);
     if (len > 0)
     {
       (void)acq_medium->log_write(header, (uint32_t)len);
@@ -380,6 +391,7 @@ void app_acq_system_init(void)
   acq_dma_config();
   acq_dac_config();
   acq_adc2_config();
+  acq_adc3_config();
   acq_adc1_config();
   acq_tim3_config();
 
@@ -586,6 +598,114 @@ int app_acq_dac_set(uint32_t code)
   *   This is the path the H563ZI fault investigation used, and it is the only
   *   one that measures a channel without involving the DAC on the same pad.
   */
+/**
+  * @brief Polled read of the three on-board internal channels.
+  *
+  *   VREFINT, the temperature sensor and VBAT/4 are wired to ADC3 only on this
+  *   device, and they need no external parts at all, which makes them the one
+  *   source of measured, physical numbers a bare board can always provide.
+  *   Polled on purpose: they change slowly, so they must not disturb ADC1's
+  *   DMA ring.
+  */
+static int acq_adc3_sample(uint32_t channel, uint32_t *raw)
+{
+  ADC_ChannelConfTypeDef cfg = {0};
+
+  cfg.Channel      = channel;
+  cfg.Rank         = ADC_REGULAR_RANK_1;
+  cfg.SamplingTime = ADC_SAMPLETIME_810CYCLES_5;
+  cfg.SingleDiff   = ADC_SINGLE_ENDED;
+  cfg.OffsetNumber = ADC_OFFSET_NONE;
+
+  if (HAL_ADC_ConfigChannel(&hadc3, &cfg) != HAL_OK) { return -1; }
+  if (HAL_ADC_Start(&hadc3) != HAL_OK)               { return -2; }
+  if (HAL_ADC_PollForConversion(&hadc3, 10U) != HAL_OK)
+  {
+    (void)HAL_ADC_Stop(&hadc3);
+    return -3;
+  }
+  *raw = HAL_ADC_GetValue(&hadc3);
+  (void)HAL_ADC_Stop(&hadc3);
+  return 0;
+}
+
+static void acq_adc3_config(void)
+{
+  hadc3.Instance                      = ADC3;
+  hadc3.Init.ClockPrescaler           = ADC_CLOCK_ASYNC_DIV1;
+  hadc3.Init.Resolution               = ADC_RESOLUTION_16B;
+  hadc3.Init.ScanConvMode             = ADC_SCAN_DISABLE;
+  hadc3.Init.EOCSelection             = ADC_EOC_SINGLE_CONV;
+  hadc3.Init.LowPowerAutoWait         = DISABLE;
+  hadc3.Init.ContinuousConvMode       = DISABLE;
+  hadc3.Init.NbrOfConversion          = 1U;
+  hadc3.Init.DiscontinuousConvMode    = DISABLE;
+  hadc3.Init.ExternalTrigConv         = ADC_SOFTWARE_START;
+  hadc3.Init.ExternalTrigConvEdge     = ADC_EXTERNALTRIGCONVEDGE_NONE;
+  hadc3.Init.ConversionDataManagement = ADC_CONVERSIONDATA_DR;
+  hadc3.Init.Overrun                  = ADC_OVR_DATA_OVERWRITTEN;
+  hadc3.Init.LeftBitShift             = ADC_LEFTBITSHIFT_NONE;
+  hadc3.Init.OversamplingMode         = DISABLE;
+  hadc3.Init.Oversampling.Ratio       = 1U;
+  if (HAL_ADC_Init(&hadc3) != HAL_OK) { Error_Handler(); }
+
+  /* Same calibration as ADC2 (offset + linearity) so the internal channels are
+     compared on equal terms with the loopback readings. */
+  if (HAL_ADCEx_Calibration_Start(&hadc3, ADC_CALIB_OFFSET_LINEARITY,
+                                  ADC_SINGLE_ENDED) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+int app_acq_house_read(app_acq_house_t *out)
+{
+  uint32_t vrefint = 0U;
+  uint32_t ts = 0U;
+  uint32_t vbat = 0U;
+
+  if (out == NULL)
+  {
+    return -1;
+  }
+  out->vdda_mv = 0U;
+  out->vbat_mv = 0U;
+  out->temp_c = 0;
+
+  if (acq_adc3_sample(ADC_CHANNEL_VREFINT, &vrefint) != 0)
+  {
+    return -2;
+  }
+  /* VREFINT is 1210 mV independent of VDDA, so VDDA = 65535 * 1210 / code. */
+  if (vrefint != 0U)
+  {
+    out->vdda_mv = (uint32_t)((65535ULL * 1210ULL) / vrefint);
+  }
+
+  if (acq_adc3_sample(ADC_CHANNEL_TEMPSENSOR, &ts) == 0)
+  {
+    if (out->vdda_mv != 0U)
+    {
+      out->temp_c = (int)__HAL_ADC_CALC_TEMPERATURE(out->vdda_mv, ts,
+                                                    ADC_RESOLUTION_16B);
+    }
+  }
+
+  if (acq_adc3_sample(ADC_CHANNEL_VBAT, &vbat) == 0)
+  {
+    /* Divided by 4 on chip, so the pin voltage is code * VDDA / 65535 * 4. */
+    if (out->vdda_mv != 0U)
+    {
+      out->vbat_mv = (uint32_t)(((uint64_t)vbat * out->vdda_mv * 4ULL) / 65535ULL);
+    }
+  }
+
+  out->vrefint_raw = vrefint;
+  out->ts_raw = ts;
+  out->vbat_raw = vbat;
+  return 0;
+}
+
 int app_acq_level_read(uint32_t channel, uint32_t *avg)
 {
   ADC_ChannelConfTypeDef cfg = {0};

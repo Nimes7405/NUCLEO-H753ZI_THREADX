@@ -320,6 +320,7 @@ static void console_dispatch(char *line)
                    "usbregs             USBX/PCD state and OTG_FS registers\r\n"
                    "usbtest             toggle the D+ pull-up, log the pad level\r\n"
                    "usbrecon            drop the pull-up 200 ms (host re-enumerates)\r\n"
+                   "house               on-board VDDA / die temperature / VBAT (ADC3)\r\n"
                    "media [host|fw]     card ownership: hand it to the host or take it back\r\n"
                    "msc                 mass-storage LUN counters\r\n"
                    "sdbench             CMD17 vs CMD18 read throughput\r\n"
@@ -641,6 +642,24 @@ static void console_dispatch(char *line)
   else if (str_eq(cmd, "sdsoak"))
   {
     app_sdspi_soak((arg != NULL) ? (uint32_t)strtoul(arg, NULL, 10) : 4U);
+  }
+  else if (str_eq(cmd, "house"))
+  {
+    app_acq_house_t h;
+
+    if (app_acq_house_read(&h) == 0)
+    {
+      app_log_printf("house vdda=%lu mV  temp=%d C  vbat=%lu mV\r\n",
+                     (unsigned long)h.vdda_mv, h.temp_c,
+                     (unsigned long)h.vbat_mv);
+      app_log_printf("house raw vrefint=%lu ts=%lu vbat=%lu (ADC3, no external parts)\r\n",
+                     (unsigned long)h.vrefint_raw, (unsigned long)h.ts_raw,
+                     (unsigned long)h.vbat_raw);
+    }
+    else
+    {
+      app_log_printf("house: ADC3 read failed\r\n");
+    }
   }
   else if (str_eq(cmd, "media"))
   {

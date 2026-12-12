@@ -22,6 +22,13 @@ typedef enum
 } app_rtc_source_t;
 
 static RTC_HandleTypeDef hrtc;
+/* Counts boots where the prescaler had to be rewritten; non-zero means the
+   calendar was running fast before this boot. */
+static uint32_t prer_repaired;
+
+static void rtc_expected_prediv(app_rtc_source_t source, uint32_t *async,
+                                uint32_t *sync);
+static void rtc_force_prediv(uint32_t async, uint32_t sync);
 static uint32_t rtc_ready;
 static app_rtc_source_t rtc_source;
 
@@ -188,6 +195,19 @@ int app_rtc_init(void)
       case RCC_RTCCLKSOURCE_LSI: rtc_source = RTC_SRC_LSI; break;
       default: rtc_source = RTC_SRC_NONE; break;
     }
+
+    /* Fill the predivider fields even though the calendar is already running:
+       HAL_RTC_Init() only skips PRER while INITS is set, and if it ever finds
+       INITS cleared it would otherwise program the zeros this struct starts
+       with, which is exactly how this board ended up counting at 32.768 kHz. */
+    {
+      uint32_t warm_async = 127U;
+      uint32_t warm_sync = 255U;
+
+      rtc_expected_prediv(rtc_source, &warm_async, &warm_sync);
+      hrtc.Init.AsynchPrediv = warm_async;
+      hrtc.Init.SynchPrediv = warm_sync;
+    }
   }
   else if (rtc_clock_config(RTC_SRC_LSE) == 0)
   {
@@ -213,6 +233,26 @@ int app_rtc_init(void)
   {
     rtc_source = RTC_SRC_NONE;
     return -2;
+  }
+
+  /* Verify the prescaler instead of trusting the HAL: with INITS already set it
+     skips PRER entirely, so a value written by an earlier boot (or by a run
+     that reached HAL_RTC_Init with zeroed fields) is kept and the calendar runs
+     thousands of times too fast. */
+  {
+    uint32_t want_async;
+    uint32_t want_sync;
+    uint32_t want;
+
+    rtc_expected_prediv(rtc_source, &want_async, &want_sync);
+    want = (want_async << RTC_PRER_PREDIV_A_Pos) | (want_sync & RTC_PRER_PREDIV_S);
+    if (RTC->PRER != want)
+    {
+      app_log_printf("rtc: PRER=0x%08lx expected 0x%08lx, repairing\r\n",
+                     (unsigned long)RTC->PRER, (unsigned long)want);
+      rtc_force_prediv(want_async, want_sync);
+      prer_repaired++;
+    }
   }
 
   if (warm != 0U)
@@ -251,6 +291,39 @@ int app_rtc_ready(void)
 }
 
 /* Civil date/time of the RTC registers. */
+/* Expected prescaler for a source. Consulted on every boot: a wrong PRER makes
+   the calendar run at 32.768 kHz instead of 1 Hz, and HAL_RTC_Init() will not
+   touch it once INITS is set, so the wrong value survives forever. */
+static void rtc_expected_prediv(app_rtc_source_t source, uint32_t *async,
+                                uint32_t *sync)
+{
+  if (source == RTC_SRC_LSI)
+  {
+    *async = 127U;
+    *sync = 249U;      /* (127+1)*(249+1) = 32000 */
+  }
+  else
+  {
+    *async = 127U;
+    *sync = 255U;      /* (127+1)*(255+1) = 32768 */
+  }
+}
+
+/* Reprogram PRER: write-protection off, init mode in, write, out. TR/DR keep
+   running so this does not clear the calendar, only the sub-second counter. */
+static void rtc_force_prediv(uint32_t async, uint32_t sync)
+{
+  RTC->WPR = 0xCAU;
+  RTC->WPR = 0x53U;
+  RTC->ISR |= RTC_ISR_INIT;
+  while ((RTC->ISR & RTC_ISR_INITF) == 0U)
+  {
+  }
+  RTC->PRER = (async << RTC_PRER_PREDIV_A_Pos) | (sync & RTC_PRER_PREDIV_S);
+  RTC->ISR &= ~RTC_ISR_INIT;
+  RTC->WPR = 0xFFU;
+}
+
 static int rtc_read_civil(uint32_t *y, uint32_t *m, uint32_t *d, uint32_t *hh,
                           uint32_t *mm, uint32_t *ss)
 {
@@ -447,4 +520,18 @@ void app_rtc_report(void)
   app_rtc_format(stamp, sizeof(stamp));
   app_log_printf("RTC ready=1 source=%s time=%s epoch=%lu\r\n",
                  src, stamp, (unsigned long)app_rtc_epoch());
+
+  /* A wrong PRER makes the calendar useless, so show what it actually is
+     instead of only asserting that the driver is running. */
+  {
+    uint32_t want_async;
+    uint32_t want_sync;
+    uint32_t want;
+
+    rtc_expected_prediv(rtc_source, &want_async, &want_sync);
+    want = (want_async << RTC_PRER_PREDIV_A_Pos) | (want_sync & RTC_PRER_PREDIV_S);
+    app_log_printf("RTC prer=0x%08lx expected=0x%08lx repaired=%lu bdcr=0x%08lx\r\n",
+                   (unsigned long)RTC->PRER, (unsigned long)want,
+                   (unsigned long)prer_repaired, (unsigned long)RCC->BDCR);
+  }
 }

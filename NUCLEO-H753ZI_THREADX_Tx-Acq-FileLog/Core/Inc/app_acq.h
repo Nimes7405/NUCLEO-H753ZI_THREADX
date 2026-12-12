@@ -60,4 +60,17 @@ int  app_acq_loopback_read(uint32_t *raw);
    Lets any header pin be measured against a known external voltage. */
 int  app_acq_level_read(uint32_t channel, uint32_t *avg);
 
+/* The three on-board internal channels on ADC3: no external parts needed. */
+typedef struct
+{
+  uint32_t vdda_mv;      /* derived from VREFINT */
+  uint32_t vbat_mv;      /* VBAT pin x4; this board ties VBAT to VDD */
+  int      temp_c;       /* die temperature */
+  uint32_t vrefint_raw;
+  uint32_t ts_raw;
+  uint32_t vbat_raw;
+} app_acq_house_t;
+
+int app_acq_house_read(app_acq_house_t *out);
+
 #endif
