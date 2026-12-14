@@ -1,0 +1,28 @@
+#ifndef APP_ETH_H
+#define APP_ETH_H
+
+#include <stdint.h>
+#include "stm32h7xx_hal.h"
+
+/*
+ * NUCLEO-H753ZI Ethernet: on-board PHY U15 (LAN8742A) behind RMII, RJ45 CN14.
+ * The PHY owns the 25 MHz crystal X4 and hands the MCU its 50 MHz RMII_REF_CLK
+ * on PA1, so nothing here generates a clock.
+ */
+
+extern ETH_HandleTypeDef heth;
+
+/* MAC/DMA configuration plus a PHY scan on MDIO. 0 on success, negative when
+   the MAC would not come up or no PHY answered. */
+int app_eth_init(void);
+
+/* 1 when the PHY reports link up, 0 otherwise. */
+int app_eth_link_up(void);
+
+/* PHY address / identity / link state over the console. */
+void app_eth_report(void);
+
+/* How many times ETH_IRQHandler has run. */
+extern volatile uint32_t eth_irq_count;
+
+#endif
