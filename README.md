@@ -43,6 +43,18 @@ make CUBE_H7=/path/to/STM32CubeH7 CUBE_H5=/path/to/STM32Cube_FW_H5_Vx.y.z
 make flash        # OpenOCD + on-board ST-LINK-V3E
 ```
 
+`tools/board.sh` wraps the whole loop in one command so a debugging turn costs a
+single shell call instead of six:
+
+```
+tools/board.sh all        # build, flash, run, wait, console, ping, udp
+tools/board.sh flash      # program + verify
+tools/board.sh run        # release the core - `make flash` leaves it halted
+tools/board.sh serial 5   # print the USART3 console for 5 s
+tools/board.sh ping       # 192.168.1.220
+tools/board.sh udp        # UDP echo on port 7
+```
+
 The probes need only `CUBE_H7`. Each project's own README records its measured
 values and the traps behind them; the richest one is
 `NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog/README.md`, which covers the encoded ADC
