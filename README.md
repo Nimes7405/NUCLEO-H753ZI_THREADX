@@ -22,7 +22,7 @@ applications build the logger on top of them.
 | --- | --- |
 | `NUCLEO-H753ZI_THREADX_Tx-Bringup` | ThreadX 6.4 on the Cortex-M7 with the HAL tick moved off SysTick (the port owns it), three threads and a USART3 console |
 | `NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog` | The full logger: 4 ADC channels at 10 kHz into 500-frame window records, CSV on a LevelX RAM disk or the SPI microSD, RTC timestamps, IWDG supervision with per-thread heartbeats and stack canaries, a CDC-ACM console on OTG_FS, and the card exported to the host as a read-only mass-storage LUN |
-| `NUCLEO-H753ZI_THREADX_Tx-NetXDuo` | Ethernet: RMII + LAN8742A (MDIO id `0x0007c131`) with NetXDuo 6.1 on the ST MAC driver, static `192.168.1.220/24`, answers ping at 0.13 ms and echoes UDP on port 7; the D-cache/MPU trap behind the ST driver's receive-buffer cache maintenance is written up in its README |
+| `NUCLEO-H753ZI_THREADX_Tx-NetXDuo` | Ethernet: RMII + LAN8742A (MDIO id `0x0007c131`) with NetXDuo 6.1 on the ST MAC driver, static `192.168.1.220/24`, answers ping at 0.13 ms and echoes UDP on port 7; currently direct-connected to the PC, with the D-cache/MPU trap and the router-side reset-receive window written up in its README |
 
 Measured on the board: 19.8 windows/s on 4 channels, zero drops and zero media
 errors over 20 s runs, and the CSV stays readable through the USB mount while
