@@ -32,6 +32,10 @@ The NetXDuo project needs the H5 package as well (its `netxduo` middleware plus
 the LAN8742 BSP component); `ping -c 5 192.168.1.220` from the development PC
 answers 5/5.
 
+The next-stage development plan, built around the compatible
+`STM32CubeH7/Projects/NUCLEO-H743ZI` examples and the H743I-EVAL crypto/security
+references, is in [Application_note.md](./Application_note.md).
+
 ## Building
 
 Hand-written Makefiles, no CubeMX or CubeIDE project files. The HAL comes from a
