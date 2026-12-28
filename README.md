@@ -63,9 +63,10 @@ tools/board.sh udp        # UDP echo on port 7
 ```
 
 `tools/console.py [port]` is an interactive USART3 console (default
-`/dev/ttyACM0`, 115200 8N1, Ctrl-X to exit). The Acq-FileLog firmware does not
-echo typed characters, so a raw `busybox microcom` looks dead until Enter; this
-wrapper adds local echo and maps Enter to CR.
+`/dev/ttyACM0`, 115200 8N1, Ctrl-X to exit). The firmware does not echo typed
+characters, so a raw `busybox microcom` looks dead until Enter; this wrapper
+maps Enter to CR and echoes locally. `--no-echo` turns the local echo off and
+Ctrl-E toggles it at runtime.
 
 See [tools/README.md](./tools/README.md) for the build/flash/console usage
 quick reference.

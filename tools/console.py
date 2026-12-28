@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Minimal serial console with local echo (stdlib only).
+"""Minimal serial console with optional local echo (stdlib only).
 
-The Tx-Acq-FileLog firmware does not echo typed characters, so a raw
-`busybox microcom` session looks dead until Enter is pressed. This wrapper
-echoes locally and maps Enter to CR.
+The firmware does not echo typed characters, so a raw `busybox microcom`
+session looks dead until Enter is pressed. This wrapper can echo locally and
+maps Enter to CR.
 
     tools/console.py [port]        default /dev/ttyACM0, 115200 8N1
+    tools/console.py --no-echo     do not echo what is typed
+    tools/console.py -p /dev/ttyACM1
+    Ctrl-E                         toggle local echo at runtime
     Ctrl-X                         exit
 """
+import argparse
 import os
 import select
-import sys
 import termios
 import tty
-
-PORT = sys.argv[1] if len(sys.argv) > 1 else "/dev/ttyACM0"
 
 
 def open_port(port, baud=termios.B115200):
@@ -30,7 +31,17 @@ def open_port(port, baud=termios.B115200):
 
 
 def main():
-    fd = open_port(PORT)
+    ap = argparse.ArgumentParser(description="USART3 console with local echo")
+    ap.add_argument("port", nargs="?", default="/dev/ttyACM0",
+                    help="serial device (default /dev/ttyACM0)")
+    ap.add_argument("-p", "--port", dest="port_opt", help="serial device")
+    ap.add_argument("--no-echo", action="store_true",
+                    help="do not echo typed characters locally")
+    args = ap.parse_args()
+    port = args.port_opt or args.port
+    echo = not args.no_echo
+
+    fd = open_port(port)
     interactive = os.isatty(0)
     old = termios.tcgetattr(0) if interactive else None
     if interactive:
@@ -47,14 +58,20 @@ def main():
                 d = os.read(0, 1)
                 if not d or d == b"\x18":        # EOF or Ctrl-X
                     break
+                if d == b"\x05":                 # Ctrl-E: toggle local echo
+                    echo = not echo
+                    os.write(1, b"\r\n[echo " + (b"on" if echo else b"off") + b"]\r\n")
+                    continue
                 if d in (b"\r", b"\n"):
                     os.write(1, b"\r\n")
                     os.write(fd, b"\r")
                 elif d == b"\x7f":
-                    os.write(1, b"\b \b")
+                    if echo:
+                        os.write(1, b"\b \b")
                     os.write(fd, b"\x7f")
                 else:
-                    os.write(1, d)
+                    if echo:
+                        os.write(1, d)
                     os.write(fd, d)
     finally:
         if interactive:

@@ -45,8 +45,13 @@ tools/board.sh run
 ```bash
 tools/console.py                 # 默认 /dev/ttyACM0
 tools/console.py /dev/ttyACM1    # 指定端口
+tools/console.py --no-echo       # 不回显输入字符（只把按键送给固件）
+#   Ctrl-E                       # 运行时切换本地回显（打印 [echo on/off]）
 # 退出：Ctrl-X
 ```
+
+回显开关：默认开（固件不回显，不开的话盲打）；`--no-echo` 关掉本地回显；
+会话中按 `Ctrl-E` 随时切换（不会把这个字节发给固件）。
 
 不使用额外工具时：
 
