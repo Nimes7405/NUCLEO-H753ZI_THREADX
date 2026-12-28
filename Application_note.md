@@ -16,6 +16,7 @@
 | [`NUCLEO-H753ZI_THREADX_Tx-Bringup`](./NUCLEO-H753ZI_THREADX_Tx-Bringup/README.md) | ThreadX 6.4、HAL tick 移到 TIM6、静态线程/USART3 控制台 | 三线程 + 心跳 + 控制台 |
 | [`NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog`](./NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog/README.md) | 采集窗口→FileX+LevelX（RAM 盘/SPI microSD）、RTC、IWDG、USBX CDC-ACM + 只读 MSC、卡所有权切换 | 4 通道 10 kHz、500 帧窗口、CSV 轮转、长跑 `drops=0` |
 | [`NUCLEO-H753ZI_THREADX_Tx-NetXDuo`](./NUCLEO-H753ZI_THREADX_Tx-NetXDuo/README.md) | RMII + LAN8742A、NetXDuo 6.1 + ST MAC 驱动、静态 IP、ARP/ICMP/UDP 回显；D-cache/MPU 与复位收包窗口已定位 | `ping` 5/5、UDP 端口 7 回显；直连复位后约 2.0 s 开始收包 |
+| [`NUCLEO-H753ZI_THREADX_Tx-NetTools`](./NUCLEO-H753ZI_THREADX_Tx-NetTools/README.md) | 路线 1 P1：NetXDuo + USART3 `net` 控制台、`net status`（IP/链路跳变计数/IP·UDP·ICMP·ARP/包池空闲/线程栈水位）、板端 `net ping`、链路事件通知 IP 线程 | 复位后 1.5 s 链路 up；`net ping` 610 µs；拔插网线 6 次均恢复（经路由器需等 15 s 窗口）；`ping` 5/5、UDP 3/3 |
 
 当前资源：Flash 2048 KB（双 Bank），AXI SRAM 512 KB，D2 SRAM 288 KB。两个较大工程的
 `-O0` 占用：NetXDuo `text 86.8 KB / bss 62.5 KB`，Acq-FileLog `text 206 KB / bss 198 KB`，
@@ -24,13 +25,16 @@
 **已确认的硬件/平台约束**
 
 - Ethernet：LAN8742A + RMII，PHY 提供 50 MHz `RMII_REF_CLK`；DMA 描述符/包池必须留在
-  AXI SRAM 前 128 KB non-cacheable 区域（`MPU_Config()` + 链接脚本 `ASSERT(_ebss <= 0x24010000)`）。
+  AXI SRAM 前 128 KB non-cacheable 区域（`MPU_Config()` 的 128 KB 区域 + 链接脚本断言；
+  `Tx-NetXDuo` 的断言写的是 `0x24010000`（只有 64 KB），`Tx-NetTools` 已改成真正的
+  128 KB 边界 `0x24020000`）。
 - 存储：当前实际落盘走 SPI microSD（FileX 挂现有 FAT32 分区，不格式化）；USB OTG_FS 只有
   EP0..EP3，CDC+MSC 复合设备已经用满端点方向。
 - 安全外设：H753 有 `CRYP`、`HASH`、`RNG`（软件包里有 HAL 驱动与 mbedTLS），没有
   H563 的 TrustZone/GTZC 双世界隔离；安全方案走 CRYP/HASH/RNG + 双 Bank/IAP + RDP。
-- 网络：经 ZTE 路由器 LAN 口时复位后有 3–13 s 收包窗口，直连 PC 时消失；当前默认
-  板子 `192.168.1.220/24` 直连 PC `192.168.1.3/24`。
+- 网络：经 ZTE 路由器 LAN 口时复位后有 3–13 s 收包窗口，直连 PC 时消失；链路重新 up
+  之后同样有这一段窗口（`Tx-NetTools` 拔插网线实测）。当前的测试策略是复位/链路恢复后
+  等 15 s 再发流量。板子 `192.168.1.220/24`，PC `192.168.1.3/24`。
 
 ---
 
@@ -189,11 +193,14 @@ P0 基线（已完成）
 
 ## 7. 下一步（按投入产出排序）
 
-1. **先做路线 1 P1/P2**：`net` 控制台 + 状态查询，然后把采集窗口用 UDP 流到 PC，
-   在 PC 端写一个最小 CSV/统计脚本，把“采集→网络”链路先跑通。
-2. **再做 P3**：把 `Acq-FileLog` 的 FileX/SD 和 NetXDuo 合到同一个工程，补 Flash 参数保存、
+1. **路线 1 P1 已完成**：`NUCLEO-H753ZI_THREADX_Tx-NetTools`（`net` 控制台 + `net status`
+   + 链路事件/重连复测），见它的 README。
+2. **接着做 P2**：从 `Tx-NetTools` 派生 `Tx-Telemetry`：把 `Acq-FileLog` 的采集窗口用
+   UDP 流到 PC，在 PC 端写一个最小 CSV/统计脚本（丢帧、乱序、窗口号），把“采集→网络”
+   链路先跑通。
+3. **再做 P3**：把 `Acq-FileLog` 的 FileX/SD 和 NetXDuo 合到同一个工程，补 Flash 参数保存、
    RTC/SNTP 和断链缓存。
-3. **最后做 P4**：`-O2/-Os`、TCP 吞吐、24 h soak、故障记录；如果业务需要再加路线 2 的
+4. **最后做 P4**：`-O2/-Os`、TCP 吞吐、24 h soak、故障记录；如果业务需要再加路线 2 的
    CRYP/HASH/RNG + mbedTLS + IAP OTA。
 
 ---
