@@ -103,7 +103,42 @@ python3 tools/telemetry_rx.py --duration 60 --pcap /tmp/tel.pcap   # 原始报�
 # 三种输出可以同时给，各写各的文件
 ```
 
-## 5. 常见问题
+## 5. 断链缓存与 RTC（Tx-StoreForward）
+
+`NUCLEO-H753ZI_THREADX_Tx-StoreForward` 在 Telemetry 基础上加了 FileX/SD、Flash 参数 NVM、
+RTC 时间戳和断链缓存。板端常用：
+
+```
+acq start
+telem start
+telem dest 192.168.1.3 5005    # 写入 NVM，复位后保留
+telem buffer on|off            # 断链缓存开关（写入 NVM）
+rtc                             # 查看 RTC
+rtc set 2026-12-28 17:50:00    # 校时；TEL1 epoch 变为 Unix 秒
+sf                              # 断链缓存：pending/stored/forwarded/bad/errors
+sf clear                        # 删除卡上全部 SFB*.BIN
+nvm / nvm reset                 # 参数 NVM 状态 / 擦除两个扇区
+sd / sd mount / fs / ls         # SD/FileX 状态、挂载、卷信息、文件列表
+net phy down|up                 # 诊断：PHY 掉电/上电（验证断链缓存用）
+```
+
+- 断链时窗口写入 `SFBnnnnn.BIN`（4 KiB/条，4 MB/文件轮转）；链路恢复且 ARP/PC 路径
+  可 ping 通后自动按序回放，PC 端 `telemetry_rx.py` 应继续看到 **0 缺口**，`epoch_s`
+  列是 RTC 的 Unix 秒（summary 会打印首窗口 UTC 时间）。
+- `sd format [sectors]` 会销毁卡上分区表，只有明确需要时才执行；默认不自动格式化。
+- 验证命令（以本工程为例）：
+
+```bash
+PROJ=$PWD/NUCLEO-H753ZI_THREADX_Tx-StoreForward tools/board.sh flash
+PROJ=$PWD/NUCLEO-H753ZI_THREADX_Tx-StoreForward tools/board.sh run
+python3 tools/telemetry_rx.py --duration 38 --csv /tmp/windows.csv &
+python3 tools/console.py        # acq start; telem start; rtc; sf; ...
+```
+
+`net phy down` 后 PC 侧 `eno1` 约 10 s 才重新可 ping；回放会等 ping 成功才开始，
+不要因为 console 暂时没有 `replaying` 输出而提前停止测试。
+
+## 6. 常见问题
 
 | 现象 | 处理 |
 |---|---|

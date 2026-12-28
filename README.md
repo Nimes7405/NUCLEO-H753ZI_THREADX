@@ -26,14 +26,15 @@ applications build the logger on top of them.
 | `NUCLEO-H753ZI_THREADX_Tx-NetXDuo` | Ethernet: RMII + LAN8742A (MDIO id `0x0007c131`) with NetXDuo 6.1 on the ST MAC driver, static `192.168.1.220/24`, answers ping at 0.13 ms and echoes UDP on port 7; currently direct-connected to the PC, with the D-cache/MPU trap and the router-side reset-receive window written up in its README |
 | `NUCLEO-H753ZI_THREADX_Tx-NetTools` | Same NetXDuo stack plus a USART3 `net` console: `net status` (IP/link transition counts/IP/UDP/ICMP/ARP counters/packet-pool free/per-thread stack high-water), `net link`, `net ping A.B.C.D` from the board, and a link-status event path so a cable pull shows up in the IP layer; 6 cable flaps recovered, ping 5/5 and UDP echo 3/3 after the router's 15 s window |
 | `NUCLEO-H753ZI_THREADX_Tx-Telemetry` | The acquisition chain feeding NetXDuo: 4 ADC channels at 10 kHz into 500-frame raw-sample windows (zero copy through a 16-slot ring in D2 SRAM), streamed over UDP as three TEL1 datagrams per window (seq/window/chunk + CRC32) to `192.168.1.3:5005`; `tools/telemetry_rx.py` verifies CRC, reports seq gaps/reorder/jitter and writes window or per-frame CSV; 5-minute soak 0 of 18 094 datagrams lost at 82.6 kB/s, 20.1 windows/s |
+| `NUCLEO-H753ZI_THREADX_Tx-StoreForward` | Route 1 P3: Telemetry plus FileX/SPI microSD, Flash parameter NVM (EEPROM emulation in bank 2 sectors 6/7 with CRC + sequence), RTC Unix timestamps in the TEL1 `epoch` field, and store-and-forward: windows go to 4 KiB `SFBnnnnn.BIN` records while the link is down and replay in order after the link and ARP path are verified; 5 s and ~60 s link outages replayed with 0 datagram loss / 0 gaps at the PC (2 145 windows / 6 435 datagrams over a 4 MB rotation soak), NVM persisted across resets, `nvm reset` erases both sectors |
 
 Measured on the board: 19.8 windows/s on 4 channels, zero drops and zero media
 errors over 20 s runs, and the CSV stays readable through the USB mount while
 acquisition keeps writing.
 
-The NetXDuo project needs the H5 package as well (its `netxduo` middleware plus
-the LAN8742 BSP component); `ping -c 5 192.168.1.220` from the development PC
-answers 5/5.
+The NetXDuo projects (and `Tx-StoreForward`, which also uses FileX) need the H5
+package as well (its `netxduo`/`filex` middleware plus the LAN8742 BSP
+component); `ping -c 5 192.168.1.220` from the development PC answers 5/5.
 
 The next-stage development plan, built around the compatible
 `STM32CubeH7/Projects/NUCLEO-H743ZI` examples and the H743I-EVAL crypto/security

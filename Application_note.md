@@ -18,10 +18,11 @@
 | [`NUCLEO-H753ZI_THREADX_Tx-NetXDuo`](./NUCLEO-H753ZI_THREADX_Tx-NetXDuo/README.md) | RMII + LAN8742A、NetXDuo 6.1 + ST MAC 驱动、静态 IP、ARP/ICMP/UDP 回显；D-cache/MPU 与复位收包窗口已定位 | `ping` 5/5、UDP 端口 7 回显；直连复位后约 2.0 s 开始收包 |
 | [`NUCLEO-H753ZI_THREADX_Tx-NetTools`](./NUCLEO-H753ZI_THREADX_Tx-NetTools/README.md) | 路线 1 P1：NetXDuo + USART3 `net` 控制台、`net status`（IP/链路跳变计数/IP·UDP·ICMP·ARP/包池空闲/线程栈水位）、板端 `net ping`、链路事件通知 IP 线程 | 复位后 1.5 s 链路 up；`net ping` 610 µs；拔插网线 6 次均恢复（经路由器需等 15 s 窗口）；`ping` 5/5、UDP 3/3 |
 | [`NUCLEO-H753ZI_THREADX_Tx-Telemetry`](./NUCLEO-H753ZI_THREADX_Tx-Telemetry/README.md) | 路线 1 P2：采集链 + NetXDuo；4 通道 10 kHz → 500 帧原始样本窗口（D2 环零拷贝）→ UDP TEL1（序号/窗口/chunk/CRC32，170+170+160 帧/窗）→ PC `tools/telemetry_rx.py` | 5 分钟 soak 0/18094 报文丢失、0 CRC/乱序/重复、82.6 kB/s、20.1 窗/s；拔插网线 3 次按序号报 4 个缺口并恢复；板端 0 丢样、0 丢窗 |
+| [`NUCLEO-H753ZI_THREADX_Tx-StoreForward`](./NUCLEO-H753ZI_THREADX_Tx-StoreForward/README.md) | 路线 1 P3：Tx-Telemetry + FileX/SPI microSD + Flash 参数 NVM（Bank2 sector6/7 追加记录+CRC+双扇区轮换）+ RTC Unix 时间戳填 TEL1 `epoch` + 断链缓存（4 KiB `SFBnnnnn.BIN` 记录，4 MB 轮转，链路恢复后按序回放，live 窗口续写队尾） | 5 s 断链与 ~60 s 断链均 0 丢包/0 缺口回放（后者 2145 窗/6435 报文、4 MB 文件轮转、PC 0 loss/0 gap）；NVM `telem dest`/flags 跨复位保留、`nvm reset` 擦双扇区；live 38 s 605 窗 0 丢包且 TEL1 epoch 为 RTC Unix 秒 |
 
-当前资源：Flash 2048 KB（双 Bank），AXI SRAM 512 KB，D2 SRAM 288 KB。两个较大工程的
+当前资源：Flash 2048 KB（双 Bank），AXI SRAM 512 KB，D2 SRAM 288 KB。三个较大工程的
 `-O0` 占用：NetXDuo `text 86.8 KB / bss 62.5 KB`，Acq-FileLog `text 206 KB / bss 198 KB`，
-余量充足；量产前应切到 `-O2/-Os` 重新做一次基线。
+StoreForward `text 204 KB / bss 184 KB`，余量充足；量产前应切到 `-O2/-Os` 重新做一次基线。
 
 **已确认的硬件/平台约束**
 
@@ -168,7 +169,7 @@ P0 基线（已完成）
 
 1. `NUCLEO-H753ZI_THREADX_Tx-NetTools`：从 NetXDuo 派生，加 `net` 控制台/状态/DHCP 可选；
 2. `NUCLEO-H753ZI_THREADX_Tx-Telemetry`：ACQ 采集链 + 网络遥测窗口 + PC 接收脚本；
-3. `NUCLEO-H753ZI_THREADX_Tx-StoreForward`：FileLog + NetXDuo + NVM/断链缓存；
+3. `NUCLEO-H753ZI_THREADX_Tx-StoreForward`：FileX/SD + NetXDuo + NVM/断链缓存；
 4. 可选探针：`NUCLEO-H753ZI_CRYP-Probe`（CRYP/HASH/RNG 自检）、`NUCLEO-H753ZI_IAP-Probe`
    （FLASH_SwapBank/EEPROM 模拟最小验证），通过后再进路线 2。
 
@@ -199,9 +200,8 @@ P0 基线（已完成）
 2. **路线 1 P2 已完成**：`NUCLEO-H753ZI_THREADX_Tx-Telemetry`（采集链 + UDP TEL1 流到 PC
    + `tools/telemetry_rx.py`），见它的 README。PC 端按序号报缺失/乱序/抖动已验证。
    剩下的验收项（1 h 连续、100 次拔插）留给 P4 的 soak。
-3. **接着做 P3**：把 `Acq-FileLog` 的 FileX/SD 和 NetXDuo 合到同一个工程（从
-   `Tx-Telemetry` 派生 `Tx-StoreForward`），补 Flash 参数保存、RTC/SNTP 时间戳
-   （TEL1 头的 `epoch` 字段现在恒为 0）和断链缓存。
+3. **路线 1 P3 已完成**：`NUCLEO-H753ZI_THREADX_Tx-StoreForward`（FileX/SD + NetXDuo +
+   Flash 参数 NVM + RTC Unix 时间戳 + 断链缓存），见它的 README。
 4. **最后做 P4**：`-O2/-Os`、TCP 吞吐、24 h soak、故障记录；如果业务需要再加路线 2 的
    CRYP/HASH/RNG + mbedTLS + IAP OTA。
 

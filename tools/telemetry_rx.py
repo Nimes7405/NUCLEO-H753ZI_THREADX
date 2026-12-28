@@ -7,6 +7,10 @@ Every datagram is one chunk of a 500-frame acquisition window:
     header: magic 'TEL1', version, channels, frames, seq, window,
             t_ms, epoch, window_frames, chunk, chunks, flags
 
+`epoch` is RTC Unix seconds from the board (0 while the RTC is unset).
+`window` is the acquisition window index; a stream reconstructed from the
+board's SD store-and-forward buffer stays in window order with no seq gaps.
+
 Run on the PC while the board streams (`acq start`, `telem start`):
 
     tools/telemetry_rx.py                      # summary after Ctrl-C
@@ -106,6 +110,7 @@ class Receiver:
 
         self.win_intervals = []
         self.last_win_arrival = None
+        self.first_epoch = None
 
     # ---- csv ---------------------------------------------------------------
     def write_headers(self, channels):
@@ -132,6 +137,9 @@ class Receiver:
     def complete_window(self, w, state, arrival):
         self.pending.pop(w, None)       # before the flush, or it eats w itself
         self.flush_lost_windows(w + 1)
+
+        if state["epoch"] and self.first_epoch is None:
+            self.first_epoch = state["epoch"]
 
         payload = b"".join(state["chunks"][c] for c in sorted(state["chunks"]))
         n_frames = len(payload) // (2 * self.channels)
@@ -311,6 +319,9 @@ class Receiver:
         print(f"datagram loss   {self.lost_dgrams} / {dg_total}  ({dg_loss:.3f} %), "
               f"{self.gap_events} gaps")
         print(f"frame loss      {fmt_uint(frames_lost)} / {fmt_uint(frames_total)}  ({fr_loss:.3f} %)")
+        if self.first_epoch:
+            print(f"first epoch     {self.first_epoch} "
+                  f"({time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(self.first_epoch))})")
         print(f"reordered {self.reordered}, duplicate {self.dup}, "
               f"crc errors {self.crc_errors}, bad length {self.bad_len}, "
               f"bad magic {self.bad_magic}, bad version {self.bad_version}")
