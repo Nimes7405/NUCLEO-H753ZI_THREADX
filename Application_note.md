@@ -17,6 +17,7 @@
 | [`NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog`](./NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog/README.md) | 采集窗口→FileX+LevelX（RAM 盘/SPI microSD）、RTC、IWDG、USBX CDC-ACM + 只读 MSC、卡所有权切换 | 4 通道 10 kHz、500 帧窗口、CSV 轮转、长跑 `drops=0` |
 | [`NUCLEO-H753ZI_THREADX_Tx-NetXDuo`](./NUCLEO-H753ZI_THREADX_Tx-NetXDuo/README.md) | RMII + LAN8742A、NetXDuo 6.1 + ST MAC 驱动、静态 IP、ARP/ICMP/UDP 回显；D-cache/MPU 与复位收包窗口已定位 | `ping` 5/5、UDP 端口 7 回显；直连复位后约 2.0 s 开始收包 |
 | [`NUCLEO-H753ZI_THREADX_Tx-NetTools`](./NUCLEO-H753ZI_THREADX_Tx-NetTools/README.md) | 路线 1 P1：NetXDuo + USART3 `net` 控制台、`net status`（IP/链路跳变计数/IP·UDP·ICMP·ARP/包池空闲/线程栈水位）、板端 `net ping`、链路事件通知 IP 线程 | 复位后 1.5 s 链路 up；`net ping` 610 µs；拔插网线 6 次均恢复（经路由器需等 15 s 窗口）；`ping` 5/5、UDP 3/3 |
+| [`NUCLEO-H753ZI_THREADX_Tx-Telemetry`](./NUCLEO-H753ZI_THREADX_Tx-Telemetry/README.md) | 路线 1 P2：采集链 + NetXDuo；4 通道 10 kHz → 500 帧原始样本窗口（D2 环零拷贝）→ UDP TEL1（序号/窗口/chunk/CRC32，170+170+160 帧/窗）→ PC `tools/telemetry_rx.py` | 5 分钟 soak 0/18094 报文丢失、0 CRC/乱序/重复、82.6 kB/s、20.1 窗/s；拔插网线 3 次按序号报 4 个缺口并恢复；板端 0 丢样、0 丢窗 |
 
 当前资源：Flash 2048 KB（双 Bank），AXI SRAM 512 KB，D2 SRAM 288 KB。两个较大工程的
 `-O0` 占用：NetXDuo `text 86.8 KB / bss 62.5 KB`，Acq-FileLog `text 206 KB / bss 198 KB`，
@@ -195,11 +196,12 @@ P0 基线（已完成）
 
 1. **路线 1 P1 已完成**：`NUCLEO-H753ZI_THREADX_Tx-NetTools`（`net` 控制台 + `net status`
    + 链路事件/重连复测），见它的 README。
-2. **接着做 P2**：从 `Tx-NetTools` 派生 `Tx-Telemetry`：把 `Acq-FileLog` 的采集窗口用
-   UDP 流到 PC，在 PC 端写一个最小 CSV/统计脚本（丢帧、乱序、窗口号），把“采集→网络”
-   链路先跑通。
-3. **再做 P3**：把 `Acq-FileLog` 的 FileX/SD 和 NetXDuo 合到同一个工程，补 Flash 参数保存、
-   RTC/SNTP 和断链缓存。
+2. **路线 1 P2 已完成**：`NUCLEO-H753ZI_THREADX_Tx-Telemetry`（采集链 + UDP TEL1 流到 PC
+   + `tools/telemetry_rx.py`），见它的 README。PC 端按序号报缺失/乱序/抖动已验证。
+   剩下的验收项（1 h 连续、100 次拔插）留给 P4 的 soak。
+3. **接着做 P3**：把 `Acq-FileLog` 的 FileX/SD 和 NetXDuo 合到同一个工程（从
+   `Tx-Telemetry` 派生 `Tx-StoreForward`），补 Flash 参数保存、RTC/SNTP 时间戳
+   （TEL1 头的 `epoch` 字段现在恒为 0）和断链缓存。
 4. **最后做 P4**：`-O2/-Os`、TCP 吞吐、24 h soak、故障记录；如果业务需要再加路线 2 的
    CRYP/HASH/RNG + mbedTLS + IAP OTA。
 
