@@ -13,6 +13,7 @@ Run on the PC while the board streams (`acq start`, `telem start`):
     tools/telemetry_rx.py --duration 60        # timed run
     tools/telemetry_rx.py --csv windows.csv    # per-window stats rows
     tools/telemetry_rx.py --raw frames.csv     # per-frame samples (big)
+    tools/telemetry_rx.py --pcap tel.pcap      # all datagrams, Wireshark-ready
 """
 import argparse
 import socket
@@ -32,10 +33,45 @@ def fmt_uint(n):
     return f"{n:,}".replace(",", " ")
 
 
+def ip_to_int(ip):
+    return struct.unpack("!I", socket.inet_aton(ip))[0]
+
+
+def ipv4_checksum(hdr):
+    total = 0
+    for i in range(0, len(hdr), 2):
+        total += (hdr[i] << 8) | hdr[i + 1]
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return (~total) & 0xFFFF
+
+
+def local_ip_for(addr):
+    """Local address the OS would use to reach addr (no packet is sent)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(addr)
+        return s.getsockname()[0]
+    except OSError:
+        return "0.0.0.0"
+    finally:
+        s.close()
+
+
 class Receiver:
-    def __init__(self, csv_path, raw_path, rate_hz, quiet):
+    def __init__(self, csv_path, raw_path, pcap_path, port, rate_hz, quiet):
         self.csv = open(csv_path, "w") if csv_path else None
         self.raw = open(raw_path, "w") if raw_path else None
+        self.pcap = open(pcap_path, "wb") if pcap_path else None
+        self.pcap_path = pcap_path
+        self.pcap_packets = 0
+        self.pcap_id = 0
+        self.local_ip = None
+        self.local_port = port
+        if self.pcap:
+            # classic pcap, link type 101 (DLT_RAW): every record is a bare
+            # IPv4 packet (hand-built, since we only got the UDP payload)
+            self.pcap.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 101))
         self.rate_hz = rate_hz
         self.quiet = quiet
         self.headers_written = False
@@ -136,8 +172,28 @@ class Receiver:
             self.win_intervals.append((arrival - self.last_win_arrival) * 1000.0)
         self.last_win_arrival = arrival
 
+    # ---- pcap ---------------------------------------------------------------
+    def write_pcap(self, data, wall, src_addr):
+        if not self.pcap:
+            return
+        src_ip = ip_to_int(src_addr[0])
+        dst_ip = ip_to_int(self.local_ip or "0.0.0.0")
+        udp_len = 8 + len(data)
+        total_len = 20 + udp_len
+        ip = struct.pack("!BBHHHBBHII", 0x45, 0, total_len, self.pcap_id & 0xFFFF,
+                         0x4000, 64, 17, 0, src_ip, dst_ip)
+        ip = ip[:10] + struct.pack("!H", ipv4_checksum(ip)) + ip[12:]
+        udp = struct.pack("!HHHH", src_addr[1], self.local_port, udp_len, 0)
+        pkt = ip + udp + data
+        sec = int(wall)
+        usec = int((wall - sec) * 1000000)
+        self.pcap.write(struct.pack("<IIII", sec, usec, len(pkt), len(pkt)))
+        self.pcap.write(pkt)
+        self.pcap_packets += 1
+        self.pcap_id += 1
+
     # ---- datagram ----------------------------------------------------------
-    def handle(self, data, arrival):
+    def handle(self, data, arrival, wall=None, src_addr=None):
         self.dgrams += 1
         self.bytes += len(data)
         if self.t0 is None:
@@ -168,6 +224,8 @@ class Receiver:
 
         if not self.headers_written:
             self.write_headers(channels)
+        if self.pcap and src_addr is not None:
+            self.write_pcap(data, arrival if wall is None else wall, src_addr)
 
         # ---- sequence tracking
         if seq in self.seq_seen:
@@ -267,9 +325,11 @@ class Receiver:
                   f"jitter mean {sum(dev) / n:.2f} ms, max {max(dev):.2f} ms")
         if self.windows_done and self.t0 is not None and elapsed > 0:
             print(f"rate            {self.windows_done / elapsed:.2f} windows/s")
+        if self.pcap:
+            print(f"pcap            {self.pcap_path}: {self.pcap_packets} packets")
 
     def close(self):
-        for f in (self.csv, self.raw):
+        for f in (self.csv, self.raw, self.pcap):
             if f:
                 f.close()
 
@@ -281,6 +341,7 @@ def main():
     ap.add_argument("--duration", type=float, default=0.0, help="seconds; 0 = until Ctrl-C")
     ap.add_argument("--csv", help="per-window statistics CSV")
     ap.add_argument("--raw", help="per-frame samples CSV (large)")
+    ap.add_argument("--pcap", help="write the received datagrams as pcap (Wireshark)")
     ap.add_argument("--rate", type=float, default=10000.0, help="acquisition rate in Hz")
     ap.add_argument("--quiet", action="store_true", help="no 1 s progress line")
     args = ap.parse_args()
@@ -290,7 +351,7 @@ def main():
     sock.bind((args.bind, args.port))
     sock.settimeout(0.2)
 
-    rx = Receiver(args.csv, args.raw, args.rate, args.quiet)
+    rx = Receiver(args.csv, args.raw, args.pcap, args.port, args.rate, args.quiet)
     start = time.monotonic()
     deadline = start + args.duration if args.duration > 0 else None
 
@@ -298,11 +359,13 @@ def main():
     try:
         while deadline is None or time.monotonic() < deadline:
             try:
-                data, _ = sock.recvfrom(2048)
+                data, addr = sock.recvfrom(2048)
             except socket.timeout:
                 continue
             now = time.monotonic()
-            rx.handle(data, now)
+            if rx.pcap and rx.local_ip is None:
+                rx.local_ip = local_ip_for(addr)
+            rx.handle(data, now, time.time(), addr)
             rx.progress(now)
     except KeyboardInterrupt:
         pass

@@ -71,6 +71,7 @@ PC 端：
 ```bash
 python3 tools/telemetry_rx.py --duration 60 --csv /tmp/windows.csv
 python3 tools/telemetry_rx.py --raw /tmp/frames.csv     # 逐帧 CSV，体积大
+python3 tools/telemetry_rx.py --duration 60 --pcap /tmp/tel.pcap  # 原始报文（DLT_RAW）
 ```
 
 输出（结束时或 Ctrl-C）：

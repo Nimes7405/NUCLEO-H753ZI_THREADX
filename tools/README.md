@@ -98,7 +98,9 @@ PC：起接收端即可（先起后起都行）：
 ```bash
 python3 tools/telemetry_rx.py --duration 60 --csv /tmp/windows.csv
 python3 tools/telemetry_rx.py --raw /tmp/frames.csv     # 逐帧样本，体积很大
+python3 tools/telemetry_rx.py --duration 60 --pcap /tmp/tel.pcap   # 原始报文，Wireshark 可开
 # 结束/Ctrl-C 后打印：datagrams / windows / 丢包% / 帧丢失 / CRC 错误 / 抖动
+# 三种输出可以同时给，各写各的文件
 ```
 
 ## 5. 常见问题
