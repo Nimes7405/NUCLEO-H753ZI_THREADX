@@ -60,6 +60,14 @@ tools/board.sh ping       # 192.168.1.220
 tools/board.sh udp        # UDP echo on port 7
 ```
 
+`tools/console.py [port]` is an interactive USART3 console (default
+`/dev/ttyACM0`, 115200 8N1, Ctrl-X to exit). The Acq-FileLog firmware does not
+echo typed characters, so a raw `busybox microcom` looks dead until Enter; this
+wrapper adds local echo and maps Enter to CR.
+
+See [tools/README.md](./tools/README.md) for the build/flash/console usage
+quick reference.
+
 The probes need only `CUBE_H7`. Each project's own README records its measured
 values and the traps behind them; the richest one is
 `NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog/README.md`, which covers the encoded ADC

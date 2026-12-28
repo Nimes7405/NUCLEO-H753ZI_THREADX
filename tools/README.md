@@ -1,0 +1,93 @@
+# NUCLEO-H753ZI ThreadX 工程使用速查
+
+本目录下的工具用于 NUCLEO-H753ZI ThreadX 工程的编译、烧录与串口调试。
+
+- [board.sh](./board.sh)：一条命令完成 build / flash / run / serial / ping / udp。
+- [console.py](./console.py)：带本地回显的 USART3 串口终端（纯标准库）。
+
+以下命令均以仓库根目录 `NUCLEO-H753ZI_THREADX/` 为当前目录。
+
+## 1. 编译与烧录
+
+```bash
+# 以 Tx-Acq-FileLog 为例，先进入工程目录
+cd NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog
+make -j8          # 生成 build/acq_filelog.elf / .bin
+make flash        # 经板载 ST-LINK 烧录并校验
+```
+
+`make flash` 结束后内核仍处于调试暂停状态，必须释放内核才会运行：
+
+```bash
+cd ..             # 回到仓库根目录
+tools/board.sh run
+# 或按板子上的黑色 RESET 键（B2），或拔插一次 USB 供电
+```
+
+> `board.sh` 默认操作 `Tx-NetXDuo` 工程；对其他工程需指定 `PROJ`：
+>
+> ```bash
+> PROJ=$PWD/NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog tools/board.sh flash
+> PROJ=$PWD/NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog tools/board.sh run
+> ```
+
+## 2. 串口控制台
+
+| 通道 | 设备 | 参数 |
+|---|---|---|
+| USART3（ST-LINK VCP） | `/dev/ttyACM0` | 115200 8N1 |
+| USB CDC（CN13） | `/dev/ttyACM1` | 115200 8N1 |
+
+固件**不回显输入字符**，且只在启动和收到命令时输出。推荐使用带本地回显的终端：
+
+```bash
+tools/console.py                 # 默认 /dev/ttyACM0
+tools/console.py /dev/ttyACM1    # 指定端口
+# 退出：Ctrl-X
+```
+
+不使用额外工具时：
+
+```bash
+# busybox microcom：盲打后回车即可看到输出，Ctrl-X 退出
+busybox microcom -s 115200 /dev/ttyACM0
+
+# 一次性发送命令
+printf 'help\r' | timeout 2 busybox microcom -s 115200 /dev/ttyACM0
+
+# 仅监听若干秒（会先清空缓冲；空闲时无输出属正常）
+tools/board.sh serial 5
+```
+
+查看启动日志：保持终端连接时按一下 RESET 键，或执行 `tools/board.sh run` 后立即读取串口。
+
+## 3. 采集操作
+
+在控制台（`tools/console.py`）中：
+
+```
+help                命令表
+acq start           开始采集
+acq                 查看统计（windows / samples / drops / media_err ...）
+acq stop            停止采集并打印最终统计
+ls                  文件列表
+cat LOG0000.CSV     查看 CSV 内容
+medium              查询当前介质（0=RAM 盘，1=microSD）
+medium 0|1          切换介质（切前先 acq stop）
+soak 10s            定长采集测试并自动停止
+```
+
+上电优先挂载 SD 卡，失败则回落到 RAM 盘。看门狗、USB CDC、USB MSC 等随系统自动启动。
+
+`soak` 通过判据：`PASS`、`drops=0`、`media_err=0`、`win/s` 接近 20、`STACK` 未接近上限。
+
+## 4. 常见问题
+
+| 现象 | 处理 |
+|---|---|
+| `make flash` 后无输出 | 内核未释放：`tools/board.sh run` 或按 RESET |
+| 打字无回显 | 固件不回显：盲打后回车，或改用 `tools/console.py` |
+| `soak` 期间命令无反应 | 控制台线程忙，等待 `soak` 结束 |
+| 串口被占用 | `fuser -v /dev/ttyACM0`，退出其他终端（microcom 用 Ctrl-X） |
+| OpenOCD 报 `read_memory ... 0x5c001004` | 本板 ST-LINK 固定现象，可忽略 |
+| `No module named 'serial'` | 用 `tools/console.py`，或安装 `python3-serial` |
