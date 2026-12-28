@@ -4,6 +4,8 @@
 
 - [board.sh](./board.sh)：一条命令完成 build / flash / run / serial / ping / udp。
 - [console.py](./console.py)：带本地回显的 USART3 串口终端（纯标准库）。
+- [telemetry_rx.py](./telemetry_rx.py)：`Tx-Telemetry` 的 UDP 遥测接收端（TEL1 协议：
+  序号/窗口/CRC32、丢包/乱序/抖动统计、窗口 CSV、可选逐帧 CSV，纯标准库）。
 
 以下命令均以仓库根目录 `NUCLEO-H753ZI_THREADX/` 为当前目录。
 
@@ -81,7 +83,20 @@ soak 10s            定长采集测试并自动停止
 
 `soak` 通过判据：`PASS`、`drops=0`、`media_err=0`、`win/s` 接近 20、`STACK` 未接近上限。
 
-## 4. 常见问题
+## 4. 遥测流（Tx-Telemetry）
+
+`NUCLEO-H753ZI_THREADX_Tx-Telemetry` 把 4 通道 10 kHz 的 500 帧窗口用 UDP 发到 PC。
+板子：`acq start` + `telem start`（目标默认 `192.168.1.3:5005`，可用
+`telem dest A.B.C.D [port]` 改）；复位或链路刚恢复时若经 ZTE 路由器，先等 15 s。
+PC：起接收端即可（先起后起都行）：
+
+```bash
+python3 tools/telemetry_rx.py --duration 60 --csv /tmp/windows.csv
+python3 tools/telemetry_rx.py --raw /tmp/frames.csv     # 逐帧样本，体积很大
+# 结束/Ctrl-C 后打印：datagrams / windows / 丢包% / 帧丢失 / CRC 错误 / 抖动
+```
+
+## 5. 常见问题
 
 | 现象 | 处理 |
 |---|---|
