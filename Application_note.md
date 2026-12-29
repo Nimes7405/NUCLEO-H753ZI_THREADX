@@ -13,6 +13,7 @@
 | [`NUCLEO-H753ZI_LED-Blink`](./NUCLEO-H753ZI_LED-Blink/README.md) | 400 MHz 时钟、GPIO/EXTI、WFI | 按键 PC13 翻转 LD1，无 CubeMX/CubeIDE |
 | [`NUCLEO-H753ZI_ADC-Probe`](./NUCLEO-H753ZI_ADC-Probe/README.md) | 模拟链路与 DAC/ADC 回环 | DAC1_OUT1→ADC1_INP18，64509/65535 codes（98.4%） |
 | [`NUCLEO-H753ZI_ACQ-Probe`](./NUCLEO-H753ZI_ACQ-Probe/README.md) | TIM3 TRGO→ADC1 多通道→DMA 循环 | 50495 samples/s、10082 frames/s，10 kHz 目标误差 0.8%，零丢弃 |
+| [`NUCLEO-H753ZI_CRYP-Probe`](./NUCLEO-H753ZI_CRYP-Probe/README.md) | 路线 2 P2 前置：CRYP(AES)/HASH(SHA-256/SHA-1/HMAC)/RNG 的 KAT、HAL 字节序契约与吞吐 | 13/13 KAT；真实字节流需 `CRYP_BYTE_SWAP`+字节宽度单位（key/ICB 仍为大端字）；AES-GCM 86.6 Mbit/s、AES-CTR 91.0 Mbit/s、SHA-256 431 Mbit/s、RNG 约 1.9–2.0 M words/s（HSI48，无 seed/clock 错误） |
 | [`NUCLEO-H753ZI_THREADX_Tx-Bringup`](./NUCLEO-H753ZI_THREADX_Tx-Bringup/README.md) | ThreadX 6.4、HAL tick 移到 TIM6、静态线程/USART3 控制台 | 三线程 + 心跳 + 控制台 |
 | [`NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog`](./NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog/README.md) | 采集窗口→FileX+LevelX（RAM 盘/SPI microSD）、RTC、IWDG、USBX CDC-ACM + 只读 MSC、卡所有权切换 | 4 通道 10 kHz、500 帧窗口、CSV 轮转、长跑 `drops=0` |
 | [`NUCLEO-H753ZI_THREADX_Tx-NetXDuo`](./NUCLEO-H753ZI_THREADX_Tx-NetXDuo/README.md) | RMII + LAN8742A、NetXDuo 6.1 + ST MAC 驱动、静态 IP、ARP/ICMP/UDP 回显；D-cache/MPU 与复位收包窗口已定位 | `ping` 5/5、UDP 端口 7 回显；直连复位后约 2.0 s 开始收包 |
@@ -157,8 +158,8 @@ P0 基线（已完成）
 
 ```
 P0 基线（已完成）
- → P1 网络可观测性（同路线 1 P1）
- → P2 CRYP/HASH/RNG 自检 + mbedTLS TLS/DTLS 接入 NetXDuo
+ → P1 网络可观测性（已完成，同路线 1 P1）
+ → P2 CRYP/HASH/RNG 自检（`NUCLEO-H753ZI_CRYP-Probe` 已完成）+ mbedTLS TLS/DTLS 接入 NetXDuo
  → P3 IAP/双 Bank OTA：镜像头 + 哈希/签名 + 切换 + 回滚
  → P4 量产化：-O2/-Os、RDP、版本查询、故障记录
 ```
@@ -211,7 +212,13 @@ P0 基线（已完成）
    吞吐、NVM 自动启动 + ping 门限、IWDG/故障记录、`tools/soak.py` /
    `tools/link_flap_test.py`），见它的 README。实测见上表；24 h 全量 soak 的运行命令：
    `tools/soak.py --duration 86400 --csv ... --report ... --check-every 60 --quiet`。
-   如果业务需要再加路线 2 的 CRYP/HASH/RNG + mbedTLS + IAP OTA。
+5. **路线 2 P2 进行中**：CRYP/HASH/RNG 探针 `NUCLEO-H753ZI_CRYP-Probe` 已完成
+   （13/13 KAT；真实字节流用 `CRYP_BYTE_SWAP` + 字节宽度单位，key/ICB 仍为大端字；
+   AES-GCM 86.6 Mbit/s、AES-CTR 91.0 Mbit/s、SHA-256 431 Mbit/s、RNG 约 1.9–2.0 M words/s，
+   HSI48 时钟且无 seed/clock 错误），见它的 README。下一步按该契约把
+   `aes_alt`/`sha256_alt`/`mbedtls_gcm` 接到 CRYP/HASH、RNG 接
+   `MBEDTLS_ENTROPY_HARDWARE_ALT`，再在 NetXDuo 上做 TLS/DTLS；之后是路线 2 P3 的
+   IAP/双 Bank OTA（需先把 NVM 从 bank 2 sector 6/7 挪走）。
 
 ---
 

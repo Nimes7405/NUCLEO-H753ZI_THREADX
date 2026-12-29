@@ -15,6 +15,7 @@ applications build the logger on top of them.
 | `NUCLEO-H753ZI_ADC-Probe` | Does this board share the H563ZI's dead external analog path? | No: DAC1_OUT1 strapped to ADC1_INP18 as a same-pad loopback sweeps 64509 of 65535 codes (98.4%), VDDA 3245 mV from VREFINT |
 | `NUCLEO-H753ZI_ACQ-Probe` | How is the H5 acquisition chain rebuilt without GPDMA linked-list nodes and TrustZone? | TIM3 TRGO -> ADC1 five-rank scan -> DMA1_Stream1 circular: 50495 samples/s, 10082 frames/s against a 10 kHz target (0.8% error), zero ring drops |
 | `NUCLEO-H753ZI_LED-Blink` | How are the user button and LED actually wired? | USER B1 (PC13) is active-high on this board, so pull-down plus rising-edge EXTI toggles LD1 (PB0) from a WFI loop |
+| `NUCLEO-H753ZI_CRYP-Probe` | Do CRYP (AES), HASH (SHA-256/SHA-1/HMAC) and RNG work on this chip, what byte order does the CRYP HAL want, and how fast are they? | 13/13 KAT pass; a raw byte stream (13-byte TLS AAD) needs `DataType=CRYP_BYTE_SWAP` with byte width units while key/ICB stay big-endian words; AES-GCM 86.6 Mbit/s (enc = dec), AES-CTR 91.0 Mbit/s, SHA-256 431 Mbit/s, RNG ~1.9-2.0 M words/s (HSI48, no seed/clock errors) |
 
 ## ThreadX applications
 
