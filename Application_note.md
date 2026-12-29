@@ -14,7 +14,7 @@
 | [`NUCLEO-H753ZI_ADC-Probe`](./NUCLEO-H753ZI_ADC-Probe/README.md) | 模拟链路与 DAC/ADC 回环 | DAC1_OUT1→ADC1_INP18，64509/65535 codes（98.4%） |
 | [`NUCLEO-H753ZI_ACQ-Probe`](./NUCLEO-H753ZI_ACQ-Probe/README.md) | TIM3 TRGO→ADC1 多通道→DMA 循环 | 50495 samples/s、10082 frames/s，10 kHz 目标误差 0.8%，零丢弃 |
 | [`NUCLEO-H753ZI_CRYP-Probe`](./NUCLEO-H753ZI_CRYP-Probe/README.md) | 路线 2 P2 前置：CRYP(AES)/HASH(SHA-256/SHA-1/HMAC)/RNG 的 KAT、HAL 字节序契约与吞吐 | 13/13 KAT；真实字节流需 `CRYP_BYTE_SWAP`+字节宽度单位（key/ICB 仍为大端字）；AES-GCM 86.6 Mbit/s、AES-CTR 91.0 Mbit/s、SHA-256 431 Mbit/s、RNG 约 1.9–2.0 M words/s（HSI48，无 seed/clock 错误） |
-| [`NUCLEO-H753ZI_THREADX_Tx-TlsNode`](./NUCLEO-H753ZI_THREADX_Tx-TlsNode/README.md) | 路线 2 P2：NetXDuo + mbedTLS 2.16.2（ST CRYP/HASH alt + RNG 熵源，D2 静态堆）+ TLS 1.2 服务器（TCP 8443，自签 ECDSA P-256 证书，`mbedtls_ssl_set_bio` 接 NetXDuo socket，行协议 `ping/stat/echo/stream/uplink/quit`）+ `tools/tls_client.py` | mbedTLS 13/13 模块自检 PASS；100/100 次握手（mean 378 ms）；TLS 载荷 AES-GCM 23.4–23.6 Mbit/s（板→PC）/ 20.7–21.0 Mbit/s（PC→板）；mbedTLS 堆峰值 50 KB/96 KB；异常连接后可继续服务 |
+| [`NUCLEO-H753ZI_THREADX_Tx-TlsNode`](./NUCLEO-H753ZI_THREADX_Tx-TlsNode/README.md) | 路线 2 P2：NetXDuo + mbedTLS 2.16.2（ST CRYP/HASH alt + RNG 熵源，D2 静态堆 128 KB + 线程栈）+ TLS 1.2 服务器（TCP 8443，自签 ECDSA P-256 证书，`mbedtls_ssl_set_bio` 接 NetXDuo socket，行协议 `ping/stat/echo/stream/uplink/quit`）+ DTLS 1.2 服务器（UDP 8444，datagram bio + timer 回调）+ `tools/tls_client.py` | mbedTLS 13/13 模块自检 PASS；100/100 次 TLS 握手（mean 292 ms）；TLS 载荷 AES-GCM 28.1–28.6 Mbit/s（板→PC）/ 24.5–25.0 Mbit/s（PC→板）；DTLS 10/10 会话（握手 286–295 ms）；mbedTLS 堆峰值 87.6 KB/128 KB；一次一个加密会话（TX_MUTEX 串行） |
 | [`NUCLEO-H753ZI_THREADX_Tx-Bringup`](./NUCLEO-H753ZI_THREADX_Tx-Bringup/README.md) | ThreadX 6.4、HAL tick 移到 TIM6、静态线程/USART3 控制台 | 三线程 + 心跳 + 控制台 |
 | [`NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog`](./NUCLEO-H753ZI_THREADX_Tx-Acq-FileLog/README.md) | 采集窗口→FileX+LevelX（RAM 盘/SPI microSD）、RTC、IWDG、USBX CDC-ACM + 只读 MSC、卡所有权切换 | 4 通道 10 kHz、500 帧窗口、CSV 轮转、长跑 `drops=0` |
 | [`NUCLEO-H753ZI_THREADX_Tx-NetXDuo`](./NUCLEO-H753ZI_THREADX_Tx-NetXDuo/README.md) | RMII + LAN8742A、NetXDuo 6.1 + ST MAC 驱动、静态 IP、ARP/ICMP/UDP 回显；D-cache/MPU 与复位收包窗口已定位 | `ping` 5/5、UDP 端口 7 回显；直连复位后约 2.0 s 开始收包 |
@@ -160,8 +160,8 @@ P0 基线（已完成）
 ```
 P0 基线（已完成）
  → P1 网络可观测性（已完成，同路线 1 P1）
- → P2 CRYP/HASH/RNG 自检（`NUCLEO-H753ZI_CRYP-Probe` 已完成）+ mbedTLS TLS 接入 NetXDuo
-   （`Tx-TlsNode` 已完成；DTLS 待做）
+ → P2 CRYP/HASH/RNG 自检（`NUCLEO-H753ZI_CRYP-Probe` 已完成）+ mbedTLS TLS/DTLS 接入 NetXDuo
+   （`Tx-TlsNode` 已完成）
  → P3 IAP/双 Bank OTA：镜像头 + 哈希/签名 + 切换 + 回滚
  → P4 量产化：-O2/-Os、RDP、版本查询、故障记录
 ```
@@ -220,9 +220,11 @@ P0 基线（已完成）
    HSI48 时钟且无 seed/clock 错误）；`NUCLEO-H753ZI_THREADX_Tx-TlsNode` 把 ST 的
    `aes_alt`/`ccm_alt`/`sha{1,256}_alt`/`md5_alt` 接到 CRYP/HASH、RNG 接
    `MBEDTLS_ENTROPY_HARDWARE_ALT`，在 NetXDuo 上跑起 TLS 1.2 服务器（TCP 8443，
-   `tools/tls_client.py`）：mbedTLS 13/13 自检 PASS、100/100 次握手（mean 378 ms）、
-   TLS 载荷 23.4 Mbit/s（板→PC）/ 20.7 Mbit/s（PC→板）。剩：DTLS 1.2（UDP）与
-   `GCM_ALT`（把 23 Mbit/s 拉到 ~86 Mbit/s）；之后是路线 2 P3 的 IAP/双 Bank OTA
+   `tools/tls_client.py`）和 DTLS 1.2 服务器（UDP 8444，openssl s_client 验证）：
+   mbedTLS 13/13 自检 PASS、100/100 次 TLS 握手（mean 292 ms）、TLS 载荷 28.1 Mbit/s
+   （板→PC）/ 24.5 Mbit/s（PC→板）、DTLS 10/10 会话（握手 286–295 ms）。路线 2 P2 完成；
+   可选增强：`GCM_ALT`（把 28 Mbit/s 拉到 ~86 Mbit/s）、并发会话
+   （`MBEDTLS_THREADING_ALT`）。之后是路线 2 P3 的 IAP/双 Bank OTA
    （需先把 NVM 从 bank 2 sector 6/7 挪走）。
 
 ---

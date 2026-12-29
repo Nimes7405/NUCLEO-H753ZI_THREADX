@@ -38,7 +38,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define CRYPTO_HEAP_BYTES  (96U * 1024U)
+#define CRYPTO_HEAP_BYTES  (128U * 1024U)
 
 /* CPU-only mbedTLS heap. D2 SRAM keeps it out of the 128 KB non-cacheable AXI
    window that Ethernet/DMA depend on; nothing here is touched by the DMA. */
@@ -69,6 +69,37 @@ void app_crypto_init(void)
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   DWT->CYCCNT = 0U;
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+}
+
+/* ---- single crypto session ------------------------------------------------ */
+
+static TX_MUTEX crypto_session_mutex;
+static uint8_t  crypto_session_mutex_ready;
+
+void app_crypto_thread_init(void)
+{
+  if (tx_mutex_create(&crypto_session_mutex, "crypto", TX_INHERIT) != TX_SUCCESS)
+  {
+    Error_Handler();
+  }
+  crypto_session_mutex_ready = 1U;
+}
+
+int app_crypto_lock(uint32_t wait_ticks)
+{
+  if (crypto_session_mutex_ready == 0U)
+  {
+    return -1;
+  }
+  return (tx_mutex_get(&crypto_session_mutex, (ULONG)wait_ticks) == TX_SUCCESS) ? 0 : -1;
+}
+
+void app_crypto_unlock(void)
+{
+  if (crypto_session_mutex_ready != 0U)
+  {
+    (void)tx_mutex_put(&crypto_session_mutex);
+  }
 }
 
 void app_crypto_heap(uint32_t *cur, uint32_t *peak, uint32_t *total)

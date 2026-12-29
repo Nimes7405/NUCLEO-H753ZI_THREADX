@@ -8,6 +8,7 @@
 #include "app_cmd.h"
 #include "app_console.h"
 #include "app_crypto.h"
+#include "app_dtls.h"
 #include "app_eth.h"
 #include "app_net.h"
 #include "app_stacks.h"
@@ -273,19 +274,45 @@ static void print_tls(void)
              (unsigned long)(st.last_client & 0xFFU));
 }
 
+static void print_dtls(void)
+{
+  app_dtls_stats_t st;
+
+  app_dtls_get_stats(&st);
+  con_printf("dtls: %s port=%lu sess=%lu active=%lu hs_ok=%lu hs_fail=%lu\r\n",
+             (st.listening != 0U) ? "listening" : "off",
+             (unsigned long)st.port,
+             (unsigned long)st.sessions,
+             (unsigned long)st.active,
+             (unsigned long)st.handshakes_ok,
+             (unsigned long)st.handshakes_fail);
+  con_printf("dtls: hs last=%lu ms min=%lu max=%lu  cipher=%s\r\n",
+             (unsigned long)(st.hs_last_cycles / (SystemCoreClock / 1000UL)),
+             (unsigned long)(st.hs_min_cycles / (SystemCoreClock / 1000UL)),
+             (unsigned long)(st.hs_max_cycles / (SystemCoreClock / 1000UL)),
+             (st.cipher[0] != '\0') ? st.cipher : "-");
+  con_printf("dtls: rx=%lu tx=%lu err=%lu last_err=0x%lx client=%lu.%lu.%lu.%lu\r\n",
+             (unsigned long)st.rx_bytes,
+             (unsigned long)st.tx_bytes,
+             (unsigned long)st.errors,
+             (unsigned long)st.last_error,
+             (unsigned long)((st.last_client >> 24) & 0xFFU),
+             (unsigned long)((st.last_client >> 16) & 0xFFU),
+             (unsigned long)((st.last_client >> 8) & 0xFFU),
+             (unsigned long)(st.last_client & 0xFFU));
+}
+
 static void do_crypto(const char *arg)
 {
   if ((arg == NULL) || (str_eq(arg, "selftest") != 0))
   {
-    app_tls_stats_t st;
-
-    app_tls_get_stats(&st);
-    if (st.active != 0U)
+    if (app_crypto_lock(100U) != 0)
     {
-      con_printf("crypto: TLS session active, retry when idle\r\n");
+      con_printf("crypto: TLS/DTLS session active, retry when idle\r\n");
       return;
     }
     (void)app_crypto_selftest();
+    app_crypto_unlock();
   }
   else if (str_eq(arg, "heap") != 0)
   {
@@ -312,6 +339,7 @@ static void print_help(void)
   con_printf("net ping A.B.C.D     ICMP echo from the board\r\n");
   con_printf("net log on|off       periodic 1 s status line\r\n");
   con_printf("tls                  TLS server counters, handshake time, cipher\r\n");
+  con_printf("dtls                 DTLS server counters, handshake time, cipher\r\n");
   con_printf("crypto [selftest]    run mbedTLS module self-tests (idle TLS only)\r\n");
   con_printf("crypto heap          mbedTLS static heap current/peak/total\r\n");
   con_printf("threads              thread stack high-water marks\r\n");
@@ -350,6 +378,10 @@ static void console_dispatch(char *line)
   else if (str_eq(cmd, "tls") != 0)
   {
     print_tls();
+  }
+  else if (str_eq(cmd, "dtls") != 0)
+  {
+    print_dtls();
   }
   else if (str_eq(cmd, "crypto") != 0)
   {

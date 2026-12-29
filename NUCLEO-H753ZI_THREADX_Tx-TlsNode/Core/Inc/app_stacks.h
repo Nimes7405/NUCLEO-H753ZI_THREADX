@@ -21,6 +21,7 @@ typedef enum
   APP_STK_LED,
   APP_STK_WORKER,
   APP_STK_TLS,
+  APP_STK_DTLS,
   APP_STK_COUNT
 } app_stack_id_t;
 

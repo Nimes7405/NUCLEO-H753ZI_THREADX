@@ -21,6 +21,7 @@ static app_stack_desc_t stacks[APP_STK_COUNT] = {
     {NULL, 0U, "led"},
     {NULL, 0U, "worker"},
     {NULL, 0U, "tls"},
+    {NULL, 0U, "dtls"},
 };
 
 void app_stacks_bind(app_stack_id_t id, void *base, uint32_t size)

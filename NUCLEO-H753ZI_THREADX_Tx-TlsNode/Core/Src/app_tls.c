@@ -64,7 +64,10 @@ typedef struct
 } tls_io_t;
 
 static TX_THREAD    tls_thread;
-static uint8_t      tls_stack[TLS_THREAD_STACK];
+/* CPU-only thread stack, kept out of .bss so the NetXDuo packet pool and
+   the Ethernet descriptors stay inside the 128 KB non-cacheable AXI window. */
+static uint8_t      tls_stack[TLS_THREAD_STACK]
+    __attribute__((section(".d2_cpu"), aligned(8)));
 static NX_TCP_SOCKET tls_socket;
 static tls_io_t     tls_io;
 
@@ -734,7 +737,15 @@ static void tls_thread_entry(ULONG arg)
       (void)peer_port;
     }
 
+    if (app_crypto_lock(TX_WAIT_FOREVER) != 0)
+    {
+      (void)nx_tcp_socket_disconnect(&tls_socket, 100);
+      (void)nx_tcp_server_socket_unaccept(&tls_socket);
+      (void)nx_tcp_server_socket_relisten(ip, APP_TLS_PORT, &tls_socket);
+      continue;
+    }
     tls_serve_session();
+    app_crypto_unlock();
 
     stats.active = 0U;
     (void)nx_tcp_socket_disconnect(&tls_socket, 100);

@@ -107,6 +107,7 @@ APP_SRCS = \
        Core/Src/app_stacks.c \
        Core/Src/app_crypto.c \
        Core/Src/app_tls.c \
+       Core/Src/app_dtls.c \
        Core/Src/hardware_rng.c \
        Core/Src/stm32h7xx_it.c \
        Core/Src/stm32h7xx_hal_msp.c \

@@ -94,7 +94,14 @@ int app_net_ping(uint32_t host_ip, uint32_t wait_ms, uint32_t *rtt_us,
    Valid once net_dbg_up != 0. */
 struct NX_IP_STRUCT;
 struct NX_TCP_SOCKET_STRUCT;
+struct NX_UDP_SOCKET_STRUCT;
 struct NX_IP_STRUCT *app_net_ip_instance(void);
+
+/* Allocate a UDP packet from the shared pool, copy data and send it through
+   the given (already bound) UDP socket. 0 on success, the NetXDuo status
+   otherwise. */
+int app_net_udp_send(struct NX_UDP_SOCKET_STRUCT *socket_ptr, const void *data,
+                     uint32_t len, uint32_t dst_ip, uint16_t dst_port);
 
 /* Allocate a packet from the NetXDuo pool, append data and hand it to
    nx_tcp_socket_send(). 0 on success, the NetXDuo status otherwise

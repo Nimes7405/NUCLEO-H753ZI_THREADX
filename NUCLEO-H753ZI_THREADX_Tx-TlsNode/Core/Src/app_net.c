@@ -99,6 +99,34 @@ struct NX_IP_STRUCT *app_net_ip_instance(void)
   return &net_ip;
 }
 
+int app_net_udp_send(struct NX_UDP_SOCKET_STRUCT *socket_ptr, const void *data,
+                     uint32_t len, uint32_t dst_ip, uint16_t dst_port)
+{
+  NX_PACKET *pkt = NX_NULL;
+  UINT       status;
+
+  status = nx_packet_allocate(&net_pool, &pkt, NX_UDP_PACKET, NX_NO_WAIT);
+  if (status != NX_SUCCESS)
+  {
+    return (int)status;
+  }
+
+  status = nx_packet_data_append(pkt, (VOID *)data, (ULONG)len, &net_pool, NX_NO_WAIT);
+  if (status != NX_SUCCESS)
+  {
+    nx_packet_release(pkt);
+    return (int)status;
+  }
+
+  status = nx_udp_socket_send((NX_UDP_SOCKET *)socket_ptr, pkt, dst_ip, (UINT)dst_port);
+  if (status != NX_SUCCESS)
+  {
+    nx_packet_release(pkt);
+    return (int)status;
+  }
+  return 0;
+}
+
 int app_net_tcp_send(struct NX_TCP_SOCKET_STRUCT *socket_ptr, const void *data,
                      uint32_t len, uint32_t wait_ticks)
 {

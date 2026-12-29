@@ -190,9 +190,17 @@ python3 tools/tls_client.py --verify             # 校验系统信任的证书�
 也可用 OpenSSL 直接看：
 `printf 'ping\nquit\n' | openssl s_client -connect 192.168.1.220:8443 -tls1_2 -quiet`。
 
-板端命令：`tls`（监听/握手次数/握手耗时/加解密字节/错误/对端）、`crypto selftest`
-（13 个 mbedTLS 模块自检，TLS 会话进行中会拒绝）、`crypto heap`（静态堆
-当前/峰值/总量）。
+DTLS 1.2 在 UDP 8444（行协议只有 `ping/stat/echo/quit`；Python 标准库 ssl 不支持
+DTLS，用 OpenSSL）：
+
+```bash
+printf 'ping\nquit\n' | openssl s_client -dtls1_2 -connect 192.168.1.220:8444 -quiet \
+        -cipher ECDHE-ECDSA-AES128-GCM-SHA256
+```
+
+板端命令：`tls`、`dtls`（监听/会话/握手次数/握手耗时/加解密字节/错误/对端）、
+`crypto selftest`（13 个 mbedTLS 模块自检；TLS/DTLS 会话进行中会拒绝）、`crypto heap`
+（静态堆当前/峰值/总量）。一次只有一个 mbedTLS 会话（TLS/DTLS/自检用 TX_MUTEX 串行）。
 
 ## 6. 常见问题
 

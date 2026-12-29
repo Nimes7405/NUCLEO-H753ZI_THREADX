@@ -27,4 +27,12 @@ int app_crypto_selftest(void);
 /* Static mbedTLS heap: bytes in use now, peak, total size. */
 void app_crypto_heap(uint32_t *cur, uint32_t *peak, uint32_t *total);
 
+/* One mbedTLS session at a time: mbedTLS is built without MBEDTLS_THREADING_C
+ * and the ST alt drivers share the CRYP/HASH registers, so the TLS thread, the
+ * DTLS thread and `crypto selftest` take this mutex around a session.
+ * app_crypto_thread_init() creates it; call from tx_application_define(). */
+void app_crypto_thread_init(void);
+int  app_crypto_lock(uint32_t wait_ticks);   /* 0 = locked */
+void app_crypto_unlock(void);
+
 #endif /* APP_CRYPTO_H */

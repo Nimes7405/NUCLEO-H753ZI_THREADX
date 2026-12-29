@@ -27,6 +27,7 @@
 
 #include "app_cmd.h"
 #include "app_crypto.h"
+#include "app_dtls.h"
 #include "app_eth.h"
 #include "app_net.h"
 #include "app_stacks.h"
@@ -173,9 +174,11 @@ void tx_application_define(void *first_unused_memory)
     Error_Handler();
   }
 
+  app_crypto_thread_init();
   app_cmd_thread_init();
   app_net_thread_create();
   app_tls_thread_init();
+  app_dtls_thread_init();
 }
 
 static void led_thread_entry(ULONG arg)
@@ -233,11 +236,13 @@ static void monitor_thread_entry(ULONG arg)
       uint32_t tx = 0U;
       uint32_t rx = 0U;
       app_tls_stats_t tls;
+      app_dtls_stats_t dtls;
 
       app_net_packet_counts(&tx, &rx);
       app_tls_get_stats(&tls);
+      app_dtls_get_stats(&dtls);
 
-      con_printf("[%6lu ms] net=%s link=%s ip=%lu.%lu.%lu.%lu tx=%lu rx=%lu echo=%lu/%lu tls=%lu/%lu irq=%lu worker=%lu led=%lu\r\n",
+      con_printf("[%6lu ms] net=%s link=%s ip=%lu.%lu.%lu.%lu tx=%lu rx=%lu echo=%lu/%lu tls=%lu/%lu dtls=%lu/%lu irq=%lu worker=%lu led=%lu\r\n",
                  (unsigned long)((tx_dbg_uptime_ticks * 1000UL) / TX_TIMER_TICKS_PER_SECOND),
                  app_net_link_up() ? "up" : "wait",
                  app_eth_link_up() ? "up" : "down",
@@ -251,6 +256,8 @@ static void monitor_thread_entry(ULONG arg)
                  (unsigned long)net_dbg_echo_tx,
                  (unsigned long)tls.handshakes_ok,
                  (unsigned long)tls.handshakes_fail,
+                 (unsigned long)dtls.handshakes_ok,
+                 (unsigned long)dtls.handshakes_fail,
                  (unsigned long)eth_irq_count,
                  (unsigned long)tx_dbg_worker_loops,
                  (unsigned long)tx_dbg_led_toggles);
