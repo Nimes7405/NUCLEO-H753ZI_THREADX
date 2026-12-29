@@ -109,6 +109,7 @@ class Receiver:
         self.restarts = 0
 
         self.win_intervals = []
+        self.interval_decimation = 1
         self.last_win_arrival = None
         self.first_epoch = None
 
@@ -178,6 +179,11 @@ class Receiver:
 
         if self.last_win_arrival is not None:
             self.win_intervals.append((arrival - self.last_win_arrival) * 1000.0)
+            # A 24 h soak is ~1.7 M windows: keep the jitter sample bounded by
+            # halving the list (uniform decimation) instead of growing forever.
+            if len(self.win_intervals) > 100000:
+                self.win_intervals = self.win_intervals[::2]
+                self.interval_decimation *= 2
         self.last_win_arrival = arrival
 
     # ---- pcap ---------------------------------------------------------------
@@ -332,8 +338,10 @@ class Receiver:
             # jitter is the variation around the measured mean; the offset
             # from the nominal period is reported separately (clock/rate)
             dev = [abs(x - mean) for x in self.win_intervals]
+            extra = (f" (decimated 1/{self.interval_decimation})"
+                     if self.interval_decimation > 1 else "")
             print(f"window period   mean {mean:.2f} ms (nominal {nominal:.1f} ms), "
-                  f"jitter mean {sum(dev) / n:.2f} ms, max {max(dev):.2f} ms")
+                  f"jitter mean {sum(dev) / n:.2f} ms, max {max(dev):.2f} ms{extra}")
         if self.windows_done and self.t0 is not None and elapsed > 0:
             print(f"rate            {self.windows_done / elapsed:.2f} windows/s")
         if self.pcap:

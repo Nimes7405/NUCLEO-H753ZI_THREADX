@@ -27,6 +27,7 @@ applications build the logger on top of them.
 | `NUCLEO-H753ZI_THREADX_Tx-NetTools` | Same NetXDuo stack plus a USART3 `net` console: `net status` (IP/link transition counts/IP/UDP/ICMP/ARP counters/packet-pool free/per-thread stack high-water), `net link`, `net ping A.B.C.D` from the board, and a link-status event path so a cable pull shows up in the IP layer; 6 cable flaps recovered, ping 5/5 and UDP echo 3/3 after the router's 15 s window |
 | `NUCLEO-H753ZI_THREADX_Tx-Telemetry` | The acquisition chain feeding NetXDuo: 4 ADC channels at 10 kHz into 500-frame raw-sample windows (zero copy through a 16-slot ring in D2 SRAM), streamed over UDP as three TEL1 datagrams per window (seq/window/chunk + CRC32) to `192.168.1.3:5005`; `tools/telemetry_rx.py` verifies CRC, reports seq gaps/reorder/jitter and writes window or per-frame CSV; 5-minute soak 0 of 18 094 datagrams lost at 82.6 kB/s, 20.1 windows/s |
 | `NUCLEO-H753ZI_THREADX_Tx-StoreForward` | Route 1 P3: Telemetry plus FileX/SPI microSD, Flash parameter NVM (EEPROM emulation in bank 2 sectors 6/7 with CRC + sequence), RTC Unix timestamps in the TEL1 `epoch` field, and store-and-forward: windows go to 4 KiB `SFBnnnnn.BIN` records while the link is down and replay in order after the link and ARP path are verified; 5 s and ~60 s link outages replayed with 0 datagram loss / 0 gaps at the PC (2 145 windows / 6 435 datagrams over a 4 MB rotation soak), NVM persisted across resets, `nvm reset` erases both sectors |
+| `NUCLEO-H753ZI_THREADX_Tx-TelemetryRel` | Route 1 P4: Tx-StoreForward plus `-O2` default build with `ver` (git hash/UTC/opt), NetXDuo TCP 5006 sink/source throughput benchmark (`tools/tcp_bench.py`), ping-gated NVM autostart, IWDG with 9 thread heartbeats + stack canaries, reset-cause/fault records in RTC backup registers and `FAULT.LOG` on SD (`wdg`/`fault`), and 24 h-capable `tools/soak.py` / `tools/link_flap_test.py`; TCP 94.5–94.8 Mbit/s both directions (32 MiB × 2, 0 data errors), 10 min soak 12 085 windows / 36 255 datagrams with 0 loss / 0 gaps / 20.09 win/s, 5-flap store-and-forward replay 0 loss / 0 gaps, IWDG stall and injected UsageFault persisted through reset |
 
 Measured on the board: 19.8 windows/s on 4 channels, zero drops and zero media
 errors over 20 s runs, and the CSV stays readable through the USB mount while
@@ -71,6 +72,10 @@ Ctrl-E toggles it at runtime.
 
 See [tools/README.md](./tools/README.md) for the build/flash/console usage
 quick reference.
+
+P4 also adds `tools/tcp_bench.py`, `tools/soak.py` and `tools/link_flap_test.py`
+(see `tools/README.md`); `tools/telemetry_rx.py` keeps its jitter sample bounded
+for 24 h runs.
 
 The probes need only `CUBE_H7`. Each project's own README records its measured
 values and the traps behind them; the richest one is

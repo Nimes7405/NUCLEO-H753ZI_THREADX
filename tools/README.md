@@ -5,7 +5,14 @@
 - [board.sh](./board.sh)：一条命令完成 build / flash / run / serial / ping / udp。
 - [console.py](./console.py)：带本地回显的 USART3 串口终端（纯标准库）。
 - [telemetry_rx.py](./telemetry_rx.py)：`Tx-Telemetry` 的 UDP 遥测接收端（TEL1 协议：
-  序号/窗口/CRC32、丢包/乱序/抖动统计、窗口 CSV、可选逐帧 CSV，纯标准库）。
+  序号/窗口/CRC32、丢包/乱序/抖动统计、窗口 CSV、可选逐帧 CSV，纯标准库；
+  24 h 长跑时窗口间隔采样超过 100 000 个后均匀抽稀）。
+- [tcp_bench.py](./tcp_bench.py)：`Tx-TelemetryRel` 的 TCP 5006 吞吐基准（sink/source、
+  source 图案校验，输出 MiB/s 和 Mbit/s）。
+- [soak.py](./soak.py)：`Tx-TelemetryRel` 长跑编排（打开串口启动/停止 acq+telem，进程内
+  接收 TEL1，周期查 uptime + ping，检测复位，写 PASS/FAIL 报告，24 h 可用）。
+- [link_flap_test.py](./link_flap_test.py)：`Tx-TelemetryRel` 链路抖动恢复测试（循环
+  `net phy down/up`，等 ping 恢复；`--telemetry` 时验证 TEL1 与 `sf pending` 回放清空）。
 
 以下命令均以仓库根目录 `NUCLEO-H753ZI_THREADX/` 为当前目录。
 
@@ -137,6 +144,35 @@ python3 tools/console.py        # acq start; telem start; rtc; sf; ...
 
 `net phy down` 后 PC 侧 `eno1` 约 10 s 才重新可 ping；回放会等 ping 成功才开始，
 不要因为 console 暂时没有 `replaying` 输出而提前停止测试。
+
+## 5.1 吞吐 / 长跑 / 链路恢复（Tx-TelemetryRel）
+
+`NUCLEO-H753ZI_THREADX_Tx-TelemetryRel`（路线 1 P4）默认 `-O2`，新增 TCP 5006
+吞吐端点、NVM 自动启动、IWDG/故障记录和以下工具：
+
+```bash
+# TCP 吞吐（默认 32 MiB × 双向）
+python3 tools/tcp_bench.py
+python3 tools/tcp_bench.py --mb 64 --rounds 3
+python3 tools/tcp_bench.py --mode tx            # 仅板->PC source
+
+# Soak（24 h 示例；先确保串口没有被 console.py 占用）
+python3 tools/soak.py --duration 60 --csv /tmp/soak.csv --report /tmp/soak.txt
+python3 tools/soak.py --duration 86400 --csv /tmp/soak24h.csv \
+        --report /tmp/soak24h.txt --check-every 60 --quiet
+
+# 链路抖动 + store-and-forward 回放
+python3 tools/link_flap_test.py --cycles 10 --hold 1.0 --timeout 30 \
+        --telemetry --clear-sf --drain-timeout 30 --csv /tmp/flap.csv
+```
+
+板端对应命令：`ver`、`tcp`、`wdg [stall <hb> 0|1]`、`fault [clear|log|test]`、
+`soak [seconds]`、`telem auto on|off`。TCP 吞吐实测约 94.5–94.8 Mbit/s（双向）；
+10 min soak（12 085 窗 / 36 255 报文）0 丢包/0 缺口；5 轮 PHY 掉电恢复
+`0 loss / 0 gaps`；`wdg stall telem 1` 约 5 s 后 IWDG 复位并留下
+`kind=watchdog` 故障记录到 `FAULT.LOG`；`fault test` 验证 HardFault 记录。
+本环境若经 ZTE 路由器 LAN 口，复位/恢复后有 3–13 s 收包窗口；自动启动先做
+ping 门限，直连时首批数据在 2 s 量级。
 
 ## 6. 常见问题
 

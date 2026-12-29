@@ -19,6 +19,7 @@
 | [`NUCLEO-H753ZI_THREADX_Tx-NetTools`](./NUCLEO-H753ZI_THREADX_Tx-NetTools/README.md) | 路线 1 P1：NetXDuo + USART3 `net` 控制台、`net status`（IP/链路跳变计数/IP·UDP·ICMP·ARP/包池空闲/线程栈水位）、板端 `net ping`、链路事件通知 IP 线程 | 复位后 1.5 s 链路 up；`net ping` 610 µs；拔插网线 6 次均恢复（经路由器需等 15 s 窗口）；`ping` 5/5、UDP 3/3 |
 | [`NUCLEO-H753ZI_THREADX_Tx-Telemetry`](./NUCLEO-H753ZI_THREADX_Tx-Telemetry/README.md) | 路线 1 P2：采集链 + NetXDuo；4 通道 10 kHz → 500 帧原始样本窗口（D2 环零拷贝）→ UDP TEL1（序号/窗口/chunk/CRC32，170+170+160 帧/窗）→ PC `tools/telemetry_rx.py` | 5 分钟 soak 0/18094 报文丢失、0 CRC/乱序/重复、82.6 kB/s、20.1 窗/s；拔插网线 3 次按序号报 4 个缺口并恢复；板端 0 丢样、0 丢窗 |
 | [`NUCLEO-H753ZI_THREADX_Tx-StoreForward`](./NUCLEO-H753ZI_THREADX_Tx-StoreForward/README.md) | 路线 1 P3：Tx-Telemetry + FileX/SPI microSD + Flash 参数 NVM（Bank2 sector6/7 追加记录+CRC+双扇区轮换）+ RTC Unix 时间戳填 TEL1 `epoch` + 断链缓存（4 KiB `SFBnnnnn.BIN` 记录，4 MB 轮转，链路恢复后按序回放，live 窗口续写队尾） | 5 s 断链与 ~60 s 断链均 0 丢包/0 缺口回放（后者 2145 窗/6435 报文、4 MB 文件轮转、PC 0 loss/0 gap）；NVM `telem dest`/flags 跨复位保留、`nvm reset` 擦双扇区；live 38 s 605 窗 0 丢包且 TEL1 epoch 为 RTC Unix 秒 |
+| [`NUCLEO-H753ZI_THREADX_Tx-TelemetryRel`](./NUCLEO-H753ZI_THREADX_Tx-TelemetryRel/README.md) | 路线 1 P4：`-O2` 基线 + `ver`（git hash/UTC/opt）、NetXDuo TCP 5006 吞吐（sink/source，`tools/tcp_bench.py`）、带 ping 门限的 NVM 自动启动、IWDG（4 s/9 线程心跳/栈 canary）、复位原因+故障记录（RTC 备份寄存器 + SD `FAULT.LOG`）、`tools/soak.py` / `tools/link_flap_test.py` | `-O2` text 156 KB（同源 `-O0` 241 KB）；TCP 32 MiB×2 双向 94.5–94.8 Mbit/s、0 数据错误；10 min soak 12 085 窗/36 255 报文 0 loss/0 gap/20.09 win/s；5 次 PHY 掉电回放 0 loss/0 gap（1561/1561 窗完整）；`wdg stall telem` 1.5 s 判定、~5 s IWDG 复位并留下 `kind=watchdog`；`fault test` 注入 UsageFault 后 `kind=hardfault` 记录跨复位保留、`fault clear` 清空且复位后仍为 `none` |
 
 当前资源：Flash 2048 KB（双 Bank），AXI SRAM 512 KB，D2 SRAM 288 KB。三个较大工程的
 `-O0` 占用：NetXDuo `text 86.8 KB / bss 62.5 KB`，Acq-FileLog `text 206 KB / bss 198 KB`，
@@ -142,7 +143,7 @@ P0 基线（已完成）
  → P1 网络可观测性：net 控制台 + 状态 + 包池/线程统计 + 链路重连复测
  → P2 ACQ + NetXDuo：采集窗口 UDP 流到 PC + PC CSV 统计脚本
  → P3 存储/配置：SD 断链缓存 + 参数 NVM（EEPROM 模拟）+ RTC/SNTP
- → P4 吞吐/可靠性：-O2 基线、TCP 吞吐、24 h soak、IWDG/故障记录
+ → P4 吞吐/可靠性（已完成）：-O2 基线、TCP 吞吐、24 h soak 工具、IWDG/故障记录
 ```
 
 验收建议：
@@ -178,7 +179,11 @@ P0 基线（已完成）
 ## 6. 风险与注意点
 
 - **路由器收包窗口**：当前已验证是 ZTE 路由器 LAN 口侧问题，直连 PC 无窗口；以后若必须
-  经路由器，先处理路由器 LAN 口 STP/RSTP、EEE/绿色节能、端口安全设置。
+  经路由器，先处理路由器 LAN 口 STP/RSTP、EEE/绿色节能、端口安全设置。P4 实测时
+  `eno1` 处于 DHCP（`default via 192.168.1.1`，即经路由器），复位/`net phy up` 后
+  约 9–11 s 才能收包；NetworkManager 里已有 `board-direct`（静态 192.168.1.3/24、
+  `never-default=yes`）可直接切换做直连复测。自动启动的 ping 门限会等这个窗口过去，
+  不会把首批窗口丢在未解析的 ARP 队列里。
 - **D-cache/MPU**：任何新工程都要保留 AXI SRAM 前 128 KB non-cacheable 规划；新增大缓冲区
   要检查链接脚本 `_ebss <= 0x24010000`，否则 DMA/缓存一致性会再出问题。
 - **SPI microSD 带宽**：当前落盘/导出走 SPI microSD（外部接线，3.3 V），不是高速 SDMMC；
@@ -202,8 +207,11 @@ P0 基线（已完成）
    剩下的验收项（1 h 连续、100 次拔插）留给 P4 的 soak。
 3. **路线 1 P3 已完成**：`NUCLEO-H753ZI_THREADX_Tx-StoreForward`（FileX/SD + NetXDuo +
    Flash 参数 NVM + RTC Unix 时间戳 + 断链缓存），见它的 README。
-4. **最后做 P4**：`-O2/-Os`、TCP 吞吐、24 h soak、故障记录；如果业务需要再加路线 2 的
-   CRYP/HASH/RNG + mbedTLS + IAP OTA。
+4. **路线 1 P4 已完成**：`NUCLEO-H753ZI_THREADX_Tx-TelemetryRel`（`-O2` 基线、TCP 5006
+   吞吐、NVM 自动启动 + ping 门限、IWDG/故障记录、`tools/soak.py` /
+   `tools/link_flap_test.py`），见它的 README。实测见上表；24 h 全量 soak 的运行命令：
+   `tools/soak.py --duration 86400 --csv ... --report ... --check-every 60 --quiet`。
+   如果业务需要再加路线 2 的 CRYP/HASH/RNG + mbedTLS + IAP OTA。
 
 ---
 
