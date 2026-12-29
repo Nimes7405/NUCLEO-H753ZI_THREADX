@@ -174,6 +174,26 @@ python3 tools/link_flap_test.py --cycles 10 --hold 1.0 --timeout 30 \
 本环境若经 ZTE 路由器 LAN 口，复位/恢复后有 3–13 s 收包窗口；自动启动先做
 ping 门限，直连时首批数据在 2 s 量级。
 
+## 5.2 TLS 服务（Tx-TlsNode）
+
+`NUCLEO-H753ZI_THREADX_Tx-TlsNode`（路线 2 P2）在 TCP 8443 上跑 mbedTLS TLS 1.2
+服务器（自签 ECDSA P-256 证书，握手后是行协议 `ping/stat/echo/stream/uplink/quit`）。
+
+```bash
+python3 tools/tls_client.py                      # 握手 + 行协议 + 1 MiB 双向
+python3 tools/tls_client.py --bytes 4194304      # 4 MiB 双向
+python3 tools/tls_client.py --cipher ECDHE-ECDSA-AES128-GCM-SHA256
+python3 tools/tls_client.py --handshakes 100     # 100 次握手，成功率 + min/mean/max
+python3 tools/tls_client.py --verify             # 校验系统信任的证书（自签证书会失败）
+```
+
+也可用 OpenSSL 直接看：
+`printf 'ping\nquit\n' | openssl s_client -connect 192.168.1.220:8443 -tls1_2 -quiet`。
+
+板端命令：`tls`（监听/握手次数/握手耗时/加解密字节/错误/对端）、`crypto selftest`
+（13 个 mbedTLS 模块自检，TLS 会话进行中会拒绝）、`crypto heap`（静态堆
+当前/峰值/总量）。
+
 ## 6. 常见问题
 
 | 现象 | 处理 |
