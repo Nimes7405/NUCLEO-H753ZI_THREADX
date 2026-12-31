@@ -119,9 +119,15 @@ sf clear                       # 删除全部 SFB*.BIN 并清空缓存统计
 rtc
 rtc set 2026-12-28 19:00:00    # TEL1 epoch 用 RTC 的 Unix 秒（UTC）
 nvm / nvm reset
+swap                           # SWAP_BANK / 0x08100000 处向量表是否可启动
+swap on / swap off             # 写 SWAP_BANK_OPT 并复位（另一 Bank 有可启动镜像才允许）
 ```
 
 `nvm` 的 `flags`：bit0=离线缓存，bit1=自动启动（`telem auto on` 后为 `0x3`）。
+`nvm` 报告里的 `source=bank{1,2}` 是命中的那对 NVM 扇区（双 Bank 换页后记录会
+换到另一对），`append=bank2 @ 0x081c0000` 永远是写入对。`nvm reset` 后会留一条
+seq 更高的 tombstone 记录，所以 `valid=0` 但 `seq` 不回零（见 README 的"双 Bank
+布局与 NVM"）。
 
 ### 4.6 TCP 吞吐端点
 

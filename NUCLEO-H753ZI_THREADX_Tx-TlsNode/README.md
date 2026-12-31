@@ -43,7 +43,7 @@ NetXDuo 6.1 上接入 **mbedTLS 2.16.2**，把 CRYP/HASH/RNG 做成 mbedTLS 的�
 | `Core/Src/app_net.c` / `app_net.h` | 新增 `nx_tcp_enable()`、`app_net_ip_instance()`、`app_net_tcp_send()`（0 等待的非阻塞发包）、`app_net_udp_send()` |
 | `Core/Src/stm32h7xx_hal_msp.c` | 新增 `HAL_RNG_MspInit`（CRYP/HASH 的 MSP 在 ST alt 文件里） |
 | `Core/Src/main.c` | HSI48 + `RCC_PERIPHCLK_RNG=HSI48`；`app_crypto_init()`/`app_crypto_thread_init()`；创建 `tls`/`dtls` 线程；monitor 行加 `tls=ok/fail dtls=ok/fail` |
-| `STM32H753ZITX_FLASH.ld` | 新增 `.d2_cpu (NOLOAD)` 段（mbedTLS 128 KB 堆 + `tls`/`dtls` 线程栈在 D2 SRAM） |
+| `STM32H753ZITX_FLASH.ld` | 新增 `.d2_cpu (NOLOAD)` 段（mbedTLS 128 KB 堆 + `tls`/`dtls` 线程栈在 D2 SRAM）；镜像结束 <= `0x080C0000`（双 Bank OTA 的 768 KB 镜像槽，见 `Tx-TelemetryRel/README.md`） |
 | `Makefile` | `TARGET=tlsnode`、`OPT ?= -O2`、HAL 加 CRYP/HASH/RNG、`MBEDTLS_SRCS` 全部 `library/*.c`、`-DMBEDTLS_CONFIG_FILE='"mbedtls_config.h"'` |
 
 构建：`text 291 320 / data 448 / bss 279 664`（其中 D2 NOLOAD 占 160 KB；

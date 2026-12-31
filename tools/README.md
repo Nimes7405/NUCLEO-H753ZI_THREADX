@@ -124,7 +124,8 @@ rtc                             # 查看 RTC
 rtc set 2026-12-28 17:50:00    # 校时；TEL1 epoch 变为 Unix 秒
 sf                              # 断链缓存：pending/stored/forwarded/bad/errors
 sf clear                        # 删除卡上全部 SFB*.BIN
-nvm / nvm reset                 # 参数 NVM 状态 / 擦除两个扇区
+nvm / nvm reset                 # 参数 NVM 状态 / 擦除两个扇区（双 Bank：扫 4 扇区，写逻辑 Bank 2）
+swap / swap on|off              # 双 Bank SWAP_BANK 状态 / 切到另一 Bank 的镜像（Tx-TelemetryRel）
 sd / sd mount / fs / ls         # SD/FileX 状态、挂载、卷信息、文件列表
 net phy down|up                 # 诊断：PHY 掉电/上电（验证断链缓存用）
 ```

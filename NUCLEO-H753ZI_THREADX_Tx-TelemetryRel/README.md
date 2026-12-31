@@ -26,7 +26,12 @@ Unix 时间戳，并完成路线 1 的 **P4 吞吐/可靠性**：
 - **长跑/恢复工具**：[`tools/soak.py`](../tools/soak.py)（启动/停止流、进程内接收
   TEL1、周期查 uptime 和 ping、发现复位、写出 PASS/FAIL 报告），板端 `soak [seconds]`
   自检；[`tools/link_flap_test.py`](../tools/link_flap_test.py) 循环 PHY down/up，
-  等待 ping 恢复并等待 `sf pending` 回放清空。
+  等待 ping 恢复并等待 `sf pending` 回放清空；
+- **双 Bank 布局（路线 2 P3 前置）**：Flash 布局定为"每个 Bank 扇区 0..5 = 768 KB
+  镜像槽，扇区 6/7 = 参数 NVM"；NVM 启动时扫两个 Bank 的 6/7（共 4 个扇区）取最新，
+  写固定落逻辑 Bank 2（永远不是执行 Bank），`nvm reset` 用 tombstone 顶掉换页带来的
+  旧记录；新增 `swap [status|on|off]` 用 `SWAP_BANK` 选项字节切换 Bank，实测换页后
+  参数不丢。
 
 ## 构建基线（同一份 P4 源码，`make size`）
 
@@ -206,12 +211,77 @@ rtc [status] / rtc set YYYY-MM-DD HH:MM:SS
 sd [status|mount|format [sectors]] / fs / ls
 sf [status|clear]                断链缓存状态 / 清空
 nvm [status|reset]               Flash 参数 NVM 状态 / 擦除
+swap [status|on|off]             双 Bank SWAP_BANK 状态 / 启动另一 Bank 的镜像
 tcp [status]                     TCP 5006 吞吐端点状态和 NetXDuo TCP 计数
 wdg [stall <hb> 0|1]             IWDG 超时/喂狗/心跳计数；模拟线程停跳
 fault [clear|log|test]           复位原因/故障记录；清记录；FAULT.LOG 尾部；注入 UsageFault
 soak [seconds]                   本地采集+发送自检（默认 10 s，最大 3600 s）
 threads / uptime
 ```
+
+## 双 Bank 布局与 NVM（路线 2 P3 前置）
+
+H753 是 2×1 MB 双 Bank（每 Bank 8×128 KB 扇区，`0x08000000` / `0x08100000`）。
+`SWAP_BANK` 选项字节把两个 Bank 的 AXI 地址映射整体对调，程序始终链接并运行在
+`0x08000000`，所以两个 Bank 用同一张布局（下文的"逻辑 Bank 1/2"就是当前映射在
+`0x08000000` / `0x08100000` 的假名）：
+
+| 扇区 | 逻辑地址 | 用途 |
+|---|---|---|
+| 0..5 | `0x08000000..0x080BFFFF` | 镜像槽，768 KB（链接脚本 `ASSERT` 卡住） |
+| 6, 7 | `0x080C0000`, `0x080E0000` | 参数 NVM（2×128 KB，追加记录 + CRC） |
+
+另一个 Bank 是同一张表：sector 0..5 是待升级镜像槽，sector 6/7 是 NVM 的写入对
+（`0x081C0000` / `0x081E0000`，流程和记录格式见 `Tx-StoreForward/README.md`）。
+
+- **写**固定落逻辑 Bank 2（`0x081C0000`/`0x081E0000`）：应用永远从逻辑 Bank 1
+  执行，写的是另一个 Bank，所以编程/擦除不会停顿 CPU，也碰不到正在执行的镜像
+  （RM0433 4.3.7：read-while-write 只在跨 Bank 时成立）。
+- **读**启动时扫 4 个扇区（Bank 1 的 6/7 + Bank 2 的 6/7）取 seq 最大的有效记录。
+  `SWAP_BANK` 换页后，换页前写的 `0x081C0000` 会"搬"到 `0x080C0000`，只扫写入对
+  会以为 NVM 被清空。
+- **`nvm reset`** 擦写入对两个扇区，再写一条 `reserved="TMST"` 的 tombstone 记录
+  （seq = 当前最大 + 1）。执行 Bank 里的 NVM 扇区不擦（见踩坑 10）；tombstone 在下次
+  启动扫描里压过换页带来的旧记录 → `valid=0`、参数回默认，seq 保持单调（reset 后
+  第一次保存是 `最大+2`，不是 1）。
+- **`swap [status|on|off]`**：`status` 打印 `FLASH_OPTCR.SWAP_BANK`（当前物理 Bank
+  1/2）、镜像槽/NVM 区间，以及 `0x08100000` 处向量表（SP 在 RAM 区间、复位向量在
+  镜像槽内且置 Thumb 位）是否"看起来可启动"；`swap on|off` 只在另一 Bank 通过该检查
+  时才写 `SWAP_BANK_OPT`，然后自己 `NVIC_SystemReset()`（见踩坑 9）。
+
+实测（2026-12-30，本板，`-O2`）：最终固件烧到 Bank 1 后，再把同一 `.bin` 用
+`openocd ... -c "init; program build/telemetryrel.bin 0x08100000 verify; shutdown"`
+写到 Bank 2（只动 sector 0..1，NVM 不动），然后：
+
+```
+# Bank 1（SWAP_BANK=0）
+nvm: valid=1 seq=17 source=bank2 sector 6 @ 0x081c0000
+swap: SWAP_BANK=0 active=physical bank 1 other @ 0x08100000
+swap: other vector sp=0x24080000 reset=0x0802296d plausible=1
+swap: SWAP_BANK_OPT=1 rc=0, resetting
+# 复位后从物理 Bank 2 启动（SWAP_BANK=1）：换页前的参数还在
+swap: SWAP_BANK=1 active=physical bank 2 other @ 0x08100000
+nvm: valid=1 seq=17 source=bank1 sector 6 @ 0x080c0000
+telem dest 192.168.1.3 5007 (nvm rc=0)
+nvm: valid=1 seq=18 source=bank2 sector 6 @ 0x081c0000   # 写到非执行 Bank 的 0x081c0000
+# 复位：seq=18 仍在 0x081c0000
+nvm reset rc=0
+nvm: valid=0 seq=19 source=bank2 sector 6 @ 0x081c0000   # tombstone 压过 0x080c0000 的 seq=17
+# 复位：仍 valid=0（没有被 0x080c0000 的旧记录复活）
+telem dest 192.168.1.3 5008 (nvm rc=0)
+nvm: valid=1 seq=20 source=bank2 sector 6 @ 0x081c0000
+# 复位：seq=20
+swap: SWAP_BANK_OPT=0 rc=0, resetting
+# 回到物理 Bank 1：seq=20 随物理 Bank 1 搬到 0x080c0000，仍被扫描到
+nvm: valid=1 seq=20 source=bank1 sector 6 @ 0x080c0000
+telem dest 192.168.1.3 5005 (nvm rc=0)
+nvm: valid=1 seq=21 source=bank2 sector 6 @ 0x081c0000
+```
+
+`make size` 现在 `text 158 420 / data 500 / bss 202 600`（`swap` 命令 + NVM 双对扫描
+比 P4 基线 `-O2` +2.3 KB），ROM 镜像结束 `0x08026cd0`，距 768 KB 槽顶 `0x080C0000`
+还有 613 KB。`TlsNode` 的链接脚本也加了同一条 `<= 0x080C0000` 断言（它将来是 OTA 的
+TLS 下载通道，镜像 291 KB，余量同样充足）。
 
 ## 与 Tx-StoreForward 的差异
 
@@ -224,17 +294,17 @@ threads / uptime
 | `Core/Src/app_tcpbench.c` / `app_tcpbench.h` | NetXDuo TCP 5006 sink/source 端点、MAC TX 描述符限流 |
 | `Core/Src/app_net.c` / `app_net.h` | 启用 TCP（`nx_tcp_enable`）、包池 24→32、`app_net_tcp_send()`、TCP 状态字段 |
 | `Core/Src/app_telem.c` / `app_telem.h` | NVM autostart 位加载/查询/设置 |
-| `Core/Src/app_nvm.c` / `app_nvm.h` | `APP_NVM_FLAG_AUTOSTART`（bit1）及 `APP_NVM_FLAG_VALID_MASK` 校验 |
+| `Core/Src/app_nvm.c` / `app_nvm.h` | `APP_NVM_FLAG_AUTOSTART`（bit1）及 `APP_NVM_FLAG_VALID_MASK` 校验；双 Bank 布局：4 扇区扫描（Bank 1/2 的 6/7）、只写逻辑 Bank 2、`nvm reset` tombstone |
 | `Core/Src/app_acq.c` / `app_acq.h` | 采集环移到 D2 SRAM `.d2_cpu`；sampler 心跳 |
 | `Core/Src/app_eth.c` / `app_eth.h` | 新增 `app_eth_tx_buffers_in_use()` 供 TCP 限流 |
 | `Core/Src/app_console.c` / `app_console.h` | 控制台线程心跳（复用原接口） |
 | `Core/Src/app_stacks.c` / `app_stacks.h` | 新增 `tcp` 栈和 `app_stacks_overflow_id/first_byte/name` |
-| `Core/Src/app_cmd.c` | `ver/tcp/wdg/fault/soak/telem auto` 命令，NVM flags 组合，SD 挂载后写 `FAULT.LOG` |
+| `Core/Src/app_cmd.c` | `ver/tcp/wdg/fault/soak/telem auto` 命令，NVM flags 组合，SD 挂载后写 `FAULT.LOG`；`swap`（`SWAP_BANK` 选项字节 + 另一 Bank 向量表检查） |
 | `Core/Src/main.c` | 故障初始化、监控线程 100 ms IWDG 轮询/喂狗、自动启动 ping 门限、各线程心跳 |
 | `Core/Src/stm32h7xx_it.c` | 四个 fault handler 统一记录（入口捕获 `EXC_RETURN`） |
 | `Core/Src/app_sdspi.c` | 长操作循环内标记控制台心跳 |
 | `Core/Inc/stm32h7xx_hal_conf.h` | 使能 `HAL_IWDG_MODULE_ENABLED` |
-| `STM32H753ZITX_FLASH.ld` | 增加 `.d2_cpu`（D2 SRAM）段 |
+| `STM32H753ZITX_FLASH.ld` | 增加 `.d2_cpu`（D2 SRAM）段；镜像结束 <= `0x080C0000` 断言（768 KB 镜像槽，取代原来的 `0x081C0000` NVM 断言） |
 | `tools/soak.py` | 24 h 可用的 soak 编排/报告工具 |
 | `tools/link_flap_test.py` | 链路抖动恢复 + store-and-forward 回放测试 |
 | `tools/tcp_bench.py` | TCP 吞吐基准（sink/source、图案校验） |
@@ -271,3 +341,20 @@ threads / uptime
    （console/monitor/net/…），而 `hb_names` 是心跳枚举顺序（monitor/console/sampler/…），
    直接拿来索引会报错线程名；现在由 `app_stacks_name()` 取栈名，故障记录里 stack
    类型也用栈表格式化（`kind=stack name=...`）。
+9. **HAL 的 `FLASH_BANK_1/2` 是"逻辑 Bank"（映射后的），不是物理 Bank**：RM0433
+   表 20 里 `SWAP_BANK=1` 时 `FLASH_CR1` 指物理 Bank 2、`FLASH_CR2` 指物理 Bank 1
+   （HAL 的 `HAL_FLASHEx_Erase()` 注释也写了同样的换算）。所以"固定物理 Bank"的 NVM
+   要连地址和 `Banks` 一起按 `FLASH_OPTCR.SWAP_BANK` 换算；本工程选择更省事的写法：
+   固定写**逻辑** Bank 2（`0x081C0000`/`0x081E0000`，永远是执行 Bank 之外的另一个），
+   地址和 `FLASH_BANK_2` 都不用变。
+10. **`HAL_FLASH_OB_Launch()` 不复位，`SWAP_BANK` 复位后才生效**：它只是置
+    `FLASH_OPTCR.OPTSTART` 并等选项字节编程完成；此时 `FLASH_OPTSR_CUR.SWAP_BANK_OPT`
+    已是新值，但实际映射用的 `FLASH_OPTCR.SWAP_BANK` 还是旧值（RM0433 4.3.13 第 4/5
+    步），必须自己 `NVIC_SystemReset()`。另外 read-while-write 只在跨 Bank 时成立
+    （4.3.7），执行 Bank 里的扇区不要擦——`nvm reset` 因此不擦逻辑 Bank 1 的那对
+    扇区，而是写一条 seq+1 的 tombstone 记录去压过它（否则换页后旧记录会"复活"）。
+11. **换页会让 NVM 记录"搬家"**：换页前写在 `0x081C0000` 的记录，换页后出现在
+    `0x080C0000`（物理 Bank 2 换到了逻辑 Bank 1）。只扫写入对会以为参数丢了，
+    所以启动时两对都扫；报告的 `source=bank{1,2}` 就是命中的那一对，`append=bank2`
+    永远是写入对。reset 后 seq 继续递增（实测 `nvm reset` 后第一次保存是最大+2），
+    不要断言 reset 后 seq 又从 1 开始。

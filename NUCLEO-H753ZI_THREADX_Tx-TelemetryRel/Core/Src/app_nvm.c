@@ -1,11 +1,24 @@
 /**
   ******************************************************************************
   * @file    Core/Src/app_nvm.c
-  * @brief   EEPROM emulation in the last two sectors of Flash bank 2.
+  * @brief   EEPROM emulation in Flash sectors 6/7 of either bank.
   *
-  *   Bank 2 sectors 6 and 7 (0x081C0000 and 0x081E0000, 128 KB each) are
-  *   reserved for parameters and excluded from the image by the linker
-  *   script. Records are 32-byte Flash words:
+  *   Flash map (the same in both banks, the contract OTA has to respect):
+  *     sectors 0..5  0x08000000..0x080BFFFF  image slot (768 KB)
+  *     sectors 6..7  0x080C0000 / 0x080E0000 parameter NVM (2 x 128 KB)
+  *
+  *   The application is always linked at 0x08000000 and runs from whichever
+  *   physical bank SWAP_BANK maps there; that is "logical bank 1" below.
+  *   Records are appended to logical bank 2 (0x081C0000 / 0x081E0000), which
+  *   is never the executing bank, so programming never stalls the CPU and
+  *   cannot disturb the running image.
+  *
+  *   When SWAP_BANK flips the two banks, the records written before the swap
+  *   move to logical bank 1 (0x080C0000 / 0x080E0000).  Boot therefore scans
+  *   all four sectors and picks the newest valid record; the write pair is
+  *   only used for appending (and its sectors are the only ones erased).
+  *
+  *   Records are 32-byte Flash words:
   *
   *     offset  field
   *     0       magic      0x314D564E ("NVM1")
@@ -14,7 +27,7 @@
   *     12      dest_ip    telemetry destination (host byte order)
   *     16      dest_port
   *     20      flags
-  *     24      reserved   0
+  *     24      reserved   0, or NVM_RESERVED_RESET for a reset tombstone
   *     28      crc32      IEEE CRC-32 over bytes 0..27
   ******************************************************************************
   */
@@ -32,10 +45,13 @@
 #define NVM_RECORD_BYTES   32U
 #define NVM_SLOT_COUNT     ((128U * 1024U) / NVM_RECORD_BYTES)
 
-#define NVM_SECTOR_0       6U             /* bank 2 sector 6 -> 0x081C0000 */
-#define NVM_SECTOR_1       7U             /* bank 2 sector 7 -> 0x081E0000 */
-#define NVM_ADDR_0         0x081C0000UL
-#define NVM_ADDR_1         0x081E0000UL
+#define NVM_RESERVED_RESET 0x54534D54UL   /* "TMST": `nvm reset` tombstone */
+#define NVM_SECTOR_0       6U             /* sector 6 of either bank */
+#define NVM_SECTOR_1       7U             /* sector 7 of either bank */
+#define NVM_WR_ADDR_0      0x081C0000UL   /* logical bank 2 sector 6 */
+#define NVM_WR_ADDR_1      0x081E0000UL   /* logical bank 2 sector 7 */
+#define NVM_RD_ADDR_0      0x080C0000UL   /* logical bank 1 sector 6 */
+#define NVM_RD_ADDR_1      0x080E0000UL   /* logical bank 1 sector 7 */
 
 typedef struct
 {
@@ -51,13 +67,16 @@ typedef struct
 
 typedef char nvm_record_size_check[(sizeof(nvm_record_t) == NVM_RECORD_BYTES) ? 1 : -1];
 
-static const uint32_t nvm_addr[2] = {NVM_ADDR_0, NVM_ADDR_1};
+static const uint32_t nvm_wr_addr[2] = {NVM_WR_ADDR_0, NVM_WR_ADDR_1};
+static const uint32_t nvm_rd_addr[2] = {NVM_RD_ADDR_0, NVM_RD_ADDR_1};
 static const uint32_t nvm_sector[2] = {NVM_SECTOR_0, NVM_SECTOR_1};
 
 static app_nvm_params_t nvm_current;
 static uint32_t nvm_active;
 static uint32_t nvm_seq_cur;
 static uint32_t nvm_valid;
+static uint32_t nvm_src;          /* 0 = write pair, 1 = logical bank 1 pair */
+static uint32_t nvm_src_sector;
 static uint32_t nvm_writes_count;
 static uint32_t nvm_erases_count;
 volatile uint32_t nvm_last_status;
@@ -107,6 +126,10 @@ static int nvm_record_valid(const nvm_record_t *rec)
   {
     return 0;
   }
+  if ((rec->reserved != 0U) && (rec->reserved != NVM_RESERVED_RESET))
+  {
+    return 0;
+  }
   return (nvm_crc32((const uint8_t *)rec, (uint32_t)offsetof(nvm_record_t, crc)) == rec->crc)
              ? 1 : 0;
 }
@@ -114,6 +137,48 @@ static int nvm_record_valid(const nvm_record_t *rec)
 static void nvm_read_slot(uint32_t addr, nvm_record_t *out)
 {
   memcpy(out, (const void *)(uintptr_t)addr, sizeof(*out));
+}
+
+/* Find the newest valid record in the two sectors at `addr`. */
+static int nvm_scan_pair(const uint32_t addr[2], int *out_sector,
+                         nvm_record_t *out_rec, uint32_t *out_seq)
+{
+  nvm_record_t rec;
+  uint32_t best_seq = 0U;
+  int best_sector = 0;
+  int found = 0;
+
+  for (uint32_t s = 0U; s < 2U; s++)
+  {
+    for (uint32_t slot = 0U; slot < NVM_SLOT_COUNT; slot++)
+    {
+      uint32_t a = addr[s] + (slot * NVM_RECORD_BYTES);
+      const volatile uint32_t *magic = (const volatile uint32_t *)(uintptr_t)a;
+
+      if (*magic != NVM_MAGIC)
+      {
+        continue;
+      }
+      nvm_read_slot(a, &rec);
+      if (nvm_record_valid(&rec) == 0)
+      {
+        continue;
+      }
+      if ((found == 0) || (rec.seq > best_seq))
+      {
+        best_seq = rec.seq;
+        best_sector = (int)s;
+        *out_rec = rec;
+        found = 1;
+      }
+    }
+  }
+  if (found != 0)
+  {
+    *out_sector = best_sector;
+    *out_seq = best_seq;
+  }
+  return found;
 }
 
 static int nvm_slot_erased(uint32_t addr)
@@ -192,7 +257,7 @@ static int nvm_erase_sector(uint32_t index)
   }
   /* The whole sector changed; drop every cached line of it, not just the
      first Flash word, or nvm_find_free() would keep seeing the old records. */
-  SCB_InvalidateDCache_by_Addr((void *)(uintptr_t)nvm_addr[index],
+  SCB_InvalidateDCache_by_Addr((void *)(uintptr_t)nvm_wr_addr[index],
                                (int32_t)(128U * 1024U));
   nvm_erases_count++;
   return 0;
@@ -200,51 +265,63 @@ static int nvm_erase_sector(uint32_t index)
 
 void app_nvm_init(void)
 {
-  nvm_record_t rec;
-  nvm_record_t best;
-  uint32_t best_seq = 0U;
-  int best_sector = -1;
+  nvm_record_t write_best;
+  nvm_record_t read_best;
+  nvm_record_t *best;
+  uint32_t write_seq = 0U;
+  uint32_t read_seq = 0U;
+  int write_sector = 0;
+  int read_sector = 0;
+  int write_found;
+  int read_found;
 
   nvm_defaults(&nvm_current);
   nvm_active = 0U;
   nvm_seq_cur = 0U;
   nvm_valid = 0U;
+  nvm_src = 0U;
+  nvm_src_sector = 0U;
   nvm_last_status = 0U;
 
-  for (uint32_t s = 0U; s < 2U; s++)
-  {
-    for (uint32_t slot = 0U; slot < NVM_SLOT_COUNT; slot++)
-    {
-      uint32_t addr = nvm_addr[s] + (slot * NVM_RECORD_BYTES);
-      const volatile uint32_t *magic = (const volatile uint32_t *)(uintptr_t)addr;
+  /* Logical bank 2 is the write pair; logical bank 1 holds the records that
+     a SWAP_BANK flip carried into the executing bank.  Scan both. */
+  write_found = nvm_scan_pair(nvm_wr_addr, &write_sector, &write_best, &write_seq);
+  read_found  = nvm_scan_pair(nvm_rd_addr, &read_sector, &read_best, &read_seq);
 
-      if (*magic != NVM_MAGIC)
-      {
-        continue;
-      }
-      nvm_read_slot(addr, &rec);
-      if (nvm_record_valid(&rec) == 0)
-      {
-        continue;
-      }
-      if ((best_sector < 0) || (rec.seq > best_seq))
-      {
-        best = rec;
-        best_seq = rec.seq;
-        best_sector = (int)s;
-      }
-    }
+  if (write_found != 0)
+  {
+    /* Keep appending to the sector that holds this pair's last record; the
+       newest record overall may live in the other bank. */
+    nvm_active = (uint32_t)write_sector;
   }
 
-  if (best_sector >= 0)
+  if ((write_found != 0) && ((read_found == 0) || (write_seq >= read_seq)))
   {
-    nvm_valid = 1U;
-    nvm_active = (uint32_t)best_sector;
-    nvm_seq_cur = best.seq;
-    nvm_current.dest_ip = best.dest_ip;
-    nvm_current.dest_port = best.dest_port;
-    nvm_current.flags = best.flags;
+    best = &write_best;
+    nvm_seq_cur = write_seq;
+    nvm_src = 0U;
+    nvm_src_sector = (uint32_t)write_sector;
   }
+  else if (read_found != 0)
+  {
+    best = &read_best;
+    nvm_seq_cur = read_seq;
+    nvm_src = 1U;
+    nvm_src_sector = (uint32_t)read_sector;
+  }
+  else
+  {
+    return;   /* nothing valid anywhere: defaults */
+  }
+
+  if (best->reserved == NVM_RESERVED_RESET)
+  {
+    return;   /* reset tombstone: defaults, nothing valid */
+  }
+  nvm_valid = 1U;
+  nvm_current.dest_ip = best->dest_ip;
+  nvm_current.dest_port = best->dest_port;
+  nvm_current.flags = best->flags;
 }
 
 void app_nvm_current(app_nvm_params_t *out)
@@ -287,7 +364,7 @@ int app_nvm_save(const app_nvm_params_t *params)
   rec.reserved = 0U;
   rec.crc = nvm_crc32((const uint8_t *)&rec, (uint32_t)offsetof(nvm_record_t, crc));
 
-  if (nvm_find_free(nvm_addr[nvm_active], &free_addr) != 0)
+  if (nvm_find_free(nvm_wr_addr[nvm_active], &free_addr) != 0)
   {
     /* Active sector is full: erase the other one (which only holds older
        records) and put the new record there first.  If this fails the old
@@ -299,7 +376,7 @@ int app_nvm_save(const app_nvm_params_t *params)
     {
       return -3;
     }
-    free_addr = nvm_addr[other];
+    free_addr = nvm_wr_addr[other];
     rc = nvm_program_record(free_addr, &rec);
     if (rc != 0)
     {
@@ -318,6 +395,8 @@ int app_nvm_save(const app_nvm_params_t *params)
 
   nvm_seq_cur = rec.seq;
   nvm_valid = 1U;
+  nvm_src = 0U;
+  nvm_src_sector = nvm_active;
   nvm_current.dest_ip = rec.dest_ip;
   nvm_current.dest_port = rec.dest_port;
   nvm_current.flags = rec.flags;
@@ -327,6 +406,8 @@ int app_nvm_save(const app_nvm_params_t *params)
 
 int app_nvm_erase(void)
 {
+  nvm_record_t rec __attribute__((aligned(32)));
+
   for (uint32_t s = 0U; s < 2U; s++)
   {
     if (nvm_erase_sector(s) != 0)
@@ -334,10 +415,32 @@ int app_nvm_erase(void)
       return -1;
     }
   }
+
+  /* A swapped-in bank can still hold newer records in its NVM sectors (the
+     pair that was logical bank 2 before the swap).  Those sectors are in the
+     executing bank and are never erased here, so write a tombstone with the
+     next sequence number into logical bank 2: it wins the boot scan against
+     them and keeps the defaults in effect. */
+  memset(&rec, 0, sizeof(rec));
+  rec.magic = NVM_MAGIC;
+  rec.version = NVM_VERSION;
+  rec.seq = nvm_seq_cur + 1U;
+  rec.dest_ip = APP_TELEM_DEST_IP;
+  rec.dest_port = APP_TELEM_DEST_PORT;
+  rec.flags = APP_NVM_FLAG_BUF_ENABLE;
+  rec.reserved = NVM_RESERVED_RESET;
+  rec.crc = nvm_crc32((const uint8_t *)&rec, (uint32_t)offsetof(nvm_record_t, crc));
+  if (nvm_program_record(nvm_wr_addr[0], &rec) != 0)
+  {
+    return -2;
+  }
+
   nvm_defaults(&nvm_current);
   nvm_active = 0U;
-  nvm_seq_cur = 0U;
+  nvm_seq_cur = rec.seq;
   nvm_valid = 0U;
+  nvm_src = 0U;
+  nvm_src_sector = 0U;
   return 0;
 }
 
@@ -363,12 +466,18 @@ uint32_t app_nvm_erases(void)
 
 void app_nvm_report(void)
 {
-  con_printf("nvm: valid=%lu active=%lu (sector %lu @ 0x%08lx) seq=%lu\r\n",
+  uint32_t src_addr = ((nvm_src == 0U) ? nvm_wr_addr[nvm_src_sector]
+                                       : nvm_rd_addr[nvm_src_sector]);
+
+  con_printf("nvm: valid=%lu seq=%lu source=bank%lu sector %lu @ 0x%08lx\r\n",
              (unsigned long)nvm_valid,
-             (unsigned long)nvm_active,
+             (unsigned long)nvm_seq_cur,
+             (unsigned long)((nvm_src == 0U) ? 2U : 1U),
+             (unsigned long)nvm_sector[nvm_src_sector],
+             (unsigned long)src_addr);
+  con_printf("nvm: append=bank2 sector %lu @ 0x%08lx\r\n",
              (unsigned long)nvm_sector[nvm_active],
-             (unsigned long)nvm_addr[nvm_active],
-             (unsigned long)nvm_seq_cur);
+             (unsigned long)nvm_wr_addr[nvm_active]);
   con_printf("nvm: dest=%lu.%lu.%lu.%lu:%lu flags=0x%lx\r\n",
              (unsigned long)((nvm_current.dest_ip >> 24) & 0xFFU),
              (unsigned long)((nvm_current.dest_ip >> 16) & 0xFFU),

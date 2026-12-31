@@ -4,13 +4,17 @@
 #include <stdint.h>
 
 /*
- * Parameter storage in the last two sectors of Flash bank 2 (128 KB each).
+ * Parameter storage in sectors 6/7 of either Flash bank (128 KB each): the
+ * image slot is sectors 0..5 (0x08000000..0x080BFFFF) in both banks, which is
+ * what the dual-bank OTA layout relies on.
  *
  * Each save appends one 32-byte record (256-bit Flash word) with a monotonic
- * sequence number and a CRC32; boot scans both sectors and picks the newest
- * valid record. When the active sector fills up, the other sector is erased
- * and the new record is written there first, so a power loss can never leave
- * the board without a valid copy.
+ * sequence number and a CRC32 to the logical bank 2 pair (0x081C0000 /
+ * 0x081E0000, never the executing bank). Boot scans both pairs (0x080C0000 /
+ * 0x080E0000 too, where a SWAP_BANK flip moves the records) and picks the
+ * newest valid record. When the active sector fills up, the other sector is
+ * erased and the new record is written there first, so a power loss can never
+ * leave the board without a valid copy.
  */
 
 #define APP_NVM_FLAG_BUF_ENABLE   0x00000001UL

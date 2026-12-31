@@ -21,7 +21,7 @@
 | [`NUCLEO-H753ZI_THREADX_Tx-NetTools`](./NUCLEO-H753ZI_THREADX_Tx-NetTools/README.md) | 路线 1 P1：NetXDuo + USART3 `net` 控制台、`net status`（IP/链路跳变计数/IP·UDP·ICMP·ARP/包池空闲/线程栈水位）、板端 `net ping`、链路事件通知 IP 线程 | 复位后 1.5 s 链路 up；`net ping` 610 µs；拔插网线 6 次均恢复（经路由器需等 15 s 窗口）；`ping` 5/5、UDP 3/3 |
 | [`NUCLEO-H753ZI_THREADX_Tx-Telemetry`](./NUCLEO-H753ZI_THREADX_Tx-Telemetry/README.md) | 路线 1 P2：采集链 + NetXDuo；4 通道 10 kHz → 500 帧原始样本窗口（D2 环零拷贝）→ UDP TEL1（序号/窗口/chunk/CRC32，170+170+160 帧/窗）→ PC `tools/telemetry_rx.py` | 5 分钟 soak 0/18094 报文丢失、0 CRC/乱序/重复、82.6 kB/s、20.1 窗/s；拔插网线 3 次按序号报 4 个缺口并恢复；板端 0 丢样、0 丢窗 |
 | [`NUCLEO-H753ZI_THREADX_Tx-StoreForward`](./NUCLEO-H753ZI_THREADX_Tx-StoreForward/README.md) | 路线 1 P3：Tx-Telemetry + FileX/SPI microSD + Flash 参数 NVM（Bank2 sector6/7 追加记录+CRC+双扇区轮换）+ RTC Unix 时间戳填 TEL1 `epoch` + 断链缓存（4 KiB `SFBnnnnn.BIN` 记录，4 MB 轮转，链路恢复后按序回放，live 窗口续写队尾） | 5 s 断链与 ~60 s 断链均 0 丢包/0 缺口回放（后者 2145 窗/6435 报文、4 MB 文件轮转、PC 0 loss/0 gap）；NVM `telem dest`/flags 跨复位保留、`nvm reset` 擦双扇区；live 38 s 605 窗 0 丢包且 TEL1 epoch 为 RTC Unix 秒 |
-| [`NUCLEO-H753ZI_THREADX_Tx-TelemetryRel`](./NUCLEO-H753ZI_THREADX_Tx-TelemetryRel/README.md) | 路线 1 P4：`-O2` 基线 + `ver`（git hash/UTC/opt）、NetXDuo TCP 5006 吞吐（sink/source，`tools/tcp_bench.py`）、带 ping 门限的 NVM 自动启动、IWDG（4 s/9 线程心跳/栈 canary）、复位原因+故障记录（RTC 备份寄存器 + SD `FAULT.LOG`）、`tools/soak.py` / `tools/link_flap_test.py` | `-O2` text 156 KB（同源 `-O0` 241 KB）；TCP 32 MiB×2 双向 94.5–94.8 Mbit/s、0 数据错误；10 min soak 12 085 窗/36 255 报文 0 loss/0 gap/20.09 win/s；5 次 PHY 掉电回放 0 loss/0 gap（1561/1561 窗完整）；`wdg stall telem` 1.5 s 判定、~5 s IWDG 复位并留下 `kind=watchdog`；`fault test` 注入 UsageFault 后 `kind=hardfault` 记录跨复位保留、`fault clear` 清空且复位后仍为 `none` |
+| [`NUCLEO-H753ZI_THREADX_Tx-TelemetryRel`](./NUCLEO-H753ZI_THREADX_Tx-TelemetryRel/README.md) | 路线 1 P4：`-O2` 基线 + `ver`（git hash/UTC/opt）、NetXDuo TCP 5006 吞吐（sink/source，`tools/tcp_bench.py`）、带 ping 门限的 NVM 自动启动、IWDG（4 s/9 线程心跳/栈 canary）、复位原因+故障记录（RTC 备份寄存器 + SD `FAULT.LOG`）、`tools/soak.py` / `tools/link_flap_test.py` | `-O2` text 156 KB（同源 `-O0` 241 KB）；TCP 32 MiB×2 双向 94.5–94.8 Mbit/s、0 数据错误；10 min soak 12 085 窗/36 255 报文 0 loss/0 gap/20.09 win/s；5 次 PHY 掉电回放 0 loss/0 gap（1561/1561 窗完整）；`wdg stall telem` 1.5 s 判定、~5 s IWDG 复位并留下 `kind=watchdog`；`fault test` 注入 UsageFault 后 `kind=hardfault` 记录跨复位保留、`fault clear` 清空且复位后仍为 `none`；双 Bank 布局（768 KB 镜像槽 + 两 Bank 的 6/7 NVM、4 扇区扫描、只写逻辑 Bank 2）与 `swap` 往返：换页前后 NVM 参数保留、`nvm reset` tombstone 生效 |
 
 当前资源：Flash 2048 KB（双 Bank），AXI SRAM 512 KB，D2 SRAM 288 KB。三个较大工程的
 `-O0` 占用：NetXDuo `text 86.8 KB / bss 62.5 KB`，Acq-FileLog `text 206 KB / bss 198 KB`，
@@ -224,8 +224,17 @@ P0 基线（已完成）
    mbedTLS 13/13 自检 PASS、100/100 次 TLS 握手（mean 292 ms）、TLS 载荷 28.1 Mbit/s
    （板→PC）/ 24.5 Mbit/s（PC→板）、DTLS 10/10 会话（握手 286–295 ms）。路线 2 P2 完成；
    可选增强：`GCM_ALT`（把 28 Mbit/s 拉到 ~86 Mbit/s）、并发会话
-   （`MBEDTLS_THREADING_ALT`）。之后是路线 2 P3 的 IAP/双 Bank OTA
-   （需先把 NVM 从 bank 2 sector 6/7 挪走）。
+   （`MBEDTLS_THREADING_ALT`）。
+6. **路线 2 P3 前置已完成（双 Bank 布局 + NVM 迁移）**：`Tx-TelemetryRel` 把 Flash 布局
+   定为"每个 Bank 扇区 0..5 = 768 KB 镜像槽、扇区 6/7 = 参数 NVM"，NVM 启动时扫两个
+   Bank 的 6/7（4 个扇区）取最新、只写逻辑 Bank 2（`0x081C0000`/`0x081E0000`，非执行
+   Bank），`nvm reset` 用 seq+1 的 tombstone 压过换页带来的旧记录；新增 `swap
+   [status|on|off]`（`SWAP_BANK` 选项字节 + `NVIC_SystemReset()`，另一 Bank 向量表检查
+   通过才允许）。实测同上：同一镜像写入两个 Bank 后 `swap on`/`off` 往返，换页前
+   `seq=17` 在换页后从 `0x081c0000` 搬到 `0x080c0000` 仍被读到，保存/`nvm reset`/复位
+   都按预期（`Tx-TelemetryRel/README.md` 的"双 Bank 布局与 NVM"）；`Tx-TlsNode` 的
+   链接脚本加了同一条 `<= 0x080C0000` 断言。**下一步是路线 2 P3**：镜像头
+   （magic/version/size/SHA-256/签名）+ 下载通道（可复用 TLS 8443）+ 切换/回滚。
 
 ---
 

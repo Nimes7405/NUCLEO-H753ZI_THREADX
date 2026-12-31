@@ -229,8 +229,13 @@ SECTIONS
    the region unchecked) */
 ASSERT(_ebss <= 0x24020000, "bss outgrew the non-cacheable MPU region (MPU_Config, main.c)")
 
-/* Bank 2 sectors 6 and 7 (0x081C0000..0x081FFFFF) are the parameter NVM
-   (app_nvm.c); the ROM image must end before them. */
-ASSERT(LOADADDR(.data) + SIZEOF(.data) <= 0x081C0000,
-       "image overlaps the Flash NVM sectors at 0x081C0000")
+/* Flash map, the same in both banks (dual-bank OTA / SWAP_BANK contract):
+     sectors 0..5  0x08000000..0x080BFFFF  image slot (768 KB)
+     sectors 6..7  0x080C0000 / 0x080E0000 parameter NVM (app_nvm.c)
+   The application is linked at 0x08000000 and runs from whichever physical
+   bank SWAP_BANK maps there, so the image must end before sector 6 of that
+   bank (0x080C0000).  The other bank's sectors 6/7 (0x081C0000/0x081E0000)
+   are the NVM write pair; both pairs are scanned at boot. */
+ASSERT(LOADADDR(.data) + SIZEOF(.data) <= 0x080C0000,
+       "image overlaps the Flash NVM sectors at 0x080C0000")
 

@@ -388,6 +388,92 @@ static void do_nvm(const char *arg)
   app_nvm_report();
 }
 
+/* Flash map, the same in both banks: image slot sectors 0..5
+   (0x08000000..0x080BFFFF), parameter NVM sectors 6/7. SWAP_BANK exchanges
+   the two banks, so the other bank's image must be bootable at 0x08000000
+   before it can be activated. */
+#define SWAP_OTHER_BANK   0x08100000UL
+#define SWAP_SLOT_END     0x080C0000UL
+#define SWAP_SP_START     0x24000000UL
+#define SWAP_SP_END       0x24080000UL
+
+static int swap_other_image_ok(void)
+{
+  const volatile uint32_t *vt = (const volatile uint32_t *)(uintptr_t)SWAP_OTHER_BANK;
+  uint32_t sp;
+  uint32_t rv;
+
+  SCB_InvalidateDCache_by_Addr((void *)(uintptr_t)SWAP_OTHER_BANK, 32);
+  sp = vt[0];
+  rv = vt[1];
+  if ((sp < SWAP_SP_START) || (sp > SWAP_SP_END) || ((sp & 0x7U) != 0U))
+  {
+    return 0;
+  }
+  return (((rv & 1U) != 0U) && (rv >= 0x08000000UL) && (rv < SWAP_SLOT_END)) ? 1 : 0;
+}
+
+static void do_swap(const char *arg)
+{
+  const volatile uint32_t *vt = (const volatile uint32_t *)(uintptr_t)SWAP_OTHER_BANK;
+  uint32_t cur = ((FLASH->OPTCR & FLASH_OPTCR_SWAP_BANK) != 0U) ? 1U : 0U;
+  int other_ok = swap_other_image_ok();
+  uint32_t want;
+  FLASH_OBProgramInitTypeDef ob;
+  HAL_StatusTypeDef hs;
+
+  if ((arg == NULL) || (str_eq(arg, "status") != 0))
+  {
+    con_printf("swap: SWAP_BANK=%lu active=physical bank %lu other @ 0x08100000\r\n",
+               (unsigned long)cur, (unsigned long)(cur + 1U));
+    con_printf("swap: other vector sp=0x%08lx reset=0x%08lx plausible=%d\r\n",
+               (unsigned long)vt[0], (unsigned long)vt[1], other_ok);
+    con_printf("swap: slot 0x08000000..0x080BFFFF, nvm 0x080C0000/0x080E0000+0x081C0000/0x081E0000\r\n");
+    return;
+  }
+  if (str_eq(arg, "on") != 0)
+  {
+    want = 1U;
+  }
+  else if (str_eq(arg, "off") != 0)
+  {
+    want = 0U;
+  }
+  else
+  {
+    con_printf("usage: swap [status|on|off]\r\n");
+    return;
+  }
+  if (want == cur)
+  {
+    con_printf("swap: already %s\r\n", arg);
+    return;
+  }
+  if (other_ok == 0)
+  {
+    con_printf("swap: refused, no plausible vector table at 0x08100000\r\n");
+    return;
+  }
+
+  memset(&ob, 0, sizeof(ob));
+  ob.OptionType = OPTIONBYTE_USER;
+  ob.USERType = OB_USER_SWAP_BANK;
+  ob.USERConfig = (want != 0U) ? OB_SWAP_BANK_ENABLE : OB_SWAP_BANK_DISABLE;
+  HAL_FLASH_OB_Unlock();
+  hs = HAL_FLASHEx_OBProgram(&ob);
+  if (hs == HAL_OK)
+  {
+    hs = HAL_FLASH_OB_Launch();
+  }
+  HAL_FLASH_OB_Lock();
+  con_printf("swap: SWAP_BANK_OPT=%lu rc=%d, resetting\r\n", (unsigned long)want, (int)hs);
+  if (hs == HAL_OK)
+  {
+    HAL_Delay(50);
+    NVIC_SystemReset();
+  }
+}
+
 static void do_rtc(const char *arg, const char *arg2, const char *arg3)
 {
   if ((arg != NULL) && (str_eq(arg, "set") != 0))
@@ -934,6 +1020,7 @@ static void print_help(void)
   con_printf("ls                   list files on the mounted card\r\n");
   con_printf("sf [status|clear]    store-and-forward buffer state\r\n");
   con_printf("nvm [status|reset]   Flash parameter NVM state / erase\r\n");
+  con_printf("swap [status|on|off] dual-bank SWAP_BANK state / boot the other bank\r\n");
   con_printf("telem auto on|off    start acq+telem after boot (saved in NVM)\r\n");
   con_printf("tcp [status]         TCP throughput endpoint (port 5006) state\r\n");
   con_printf("wdg [stall <hb> 0|1] IWDG timeout/heartbeats; simulate a stalled thread\r\n");
@@ -1037,6 +1124,10 @@ static void console_dispatch(char *line)
   else if (str_eq(cmd, "nvm") != 0)
   {
     do_nvm(arg);
+  }
+  else if (str_eq(cmd, "swap") != 0)
+  {
+    do_swap(arg);
   }
   else if (str_eq(cmd, "net") != 0)
   {

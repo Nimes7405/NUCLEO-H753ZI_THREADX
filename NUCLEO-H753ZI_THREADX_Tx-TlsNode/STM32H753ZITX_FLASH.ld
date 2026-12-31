@@ -220,3 +220,11 @@ SECTIONS
    the region unchecked) */
 ASSERT(_ebss <= 0x24020000, "bss outgrew the non-cacheable MPU region (MPU_Config, main.c)")
 
+/* Flash map, the same in both banks (dual-bank OTA / SWAP_BANK contract):
+     sectors 0..5  0x08000000..0x080BFFFF  image slot (768 KB)
+     sectors 6..7  0x080C0000 / 0x080E0000 parameter NVM (Tx-TelemetryRel)
+   The application is linked at 0x08000000 and runs from whichever physical
+   bank SWAP_BANK maps there, so it must fit in the 768 KB image slot. */
+ASSERT(LOADADDR(.data) + SIZEOF(.data) <= 0x080C0000,
+       "image overlaps the Flash NVM sectors at 0x080C0000")
+
